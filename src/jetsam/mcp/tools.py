@@ -23,6 +23,7 @@ from mcp.server.fastmcp import FastMCP
 
 from jetsam.config.manager import load_config
 from jetsam.config.runtime import SYNC_STRATEGIES
+from jetsam.core import reads
 from jetsam.core.executor import execute_plan
 from jetsam.core.output import JetsamError
 from jetsam.core.planner import (
@@ -38,7 +39,7 @@ from jetsam.core.planner import (
 )
 from jetsam.core.plans import PlanStore, generate_plan_id, update_plan
 from jetsam.core.state import attach_open_pr, build_state
-from jetsam.git.parsers import parse_diff_numstat, parse_log, parse_tag_list
+from jetsam.git.parsers import parse_diff_numstat, parse_tag_list
 from jetsam.git.wrapper import run_git_sync
 from jetsam.platforms.base import (
     ISSUE_CLOSE_REASONS,
@@ -383,37 +384,168 @@ def register_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def log(
-        n: int = 10, branch: str | None = None, cwd: str | None = None
+        n: int = 10,
+        branch: str | None = None,
+        cwd: str | None = None,
+        rev: str | None = None,
+        paths: list[str] | None = None,
+        author: str | None = None,
+        grep: str | None = None,
+        since: str | None = None,
+        all: bool = False,
+        stat: bool = False,
+        body: bool = False,
+        max_bytes: int = reads.DEFAULT_MAX_BYTES,
     ) -> list[dict[str, Any]] | dict[str, Any]:
-        """Condensed commit history.
+        """Condensed commit history (replaces `git log`). Needs no plan or confirm.
 
         Args:
             n: Number of commits (default: 10).
-            branch: Branch to show (default: current).
+            branch: Branch to show (default: current). Same as rev.
             cwd: Repository to act on. Falls back to the session's
                 active_root; with neither, the call is refused rather than run
                 against the MCP server's own directory.
+            rev: Ref or range, e.g. "main" or "A..B". Must not begin with "-".
+            paths: Only commits that touch these paths (`git log -- <paths>`).
+            author: Only commits by this author (substring match).
+            grep: Only commits whose message matches.
+            since: Only commits after this date, e.g. "2 weeks ago".
+            all: Include every ref, not only the current branch.
+            stat: Add `files` (path, added, deleted) to each commit.
+            body: Add the message body to each commit.
+            max_bytes: Cap for the result (default 20,000). Whole trailing
+                commits are dropped and a final {"truncated": true, "total": N}
+                entry says so.
         """
         root = _resolve_root(cwd)
         root_error = _root_error(root, cwd)
         if root_error is not None:
             return cast("list[dict[str, Any]] | dict[str, Any]", root_error)
+        assert root is not None
+        return reads.log_commits(
+            root, n=n, rev=rev or branch, paths=paths, author=author, grep=grep,
+            since=since, all_refs=all, stat=stat, body=body, max_bytes=max_bytes,
+        )
 
-        fmt = "%H%x00%h%x00%an%x00%aI%x00%s"
-        args = ["log", f"--format={fmt}", f"-{n}"]
-        if branch:
-            args.append(branch)
+    @mcp.tool()
+    def show(
+        rev: str = "HEAD",
+        path: str | None = None,
+        stat: bool = True,
+        patch: bool = False,
+        max_bytes: int = reads.DEFAULT_MAX_BYTES,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """One commit, or one file at a revision (replaces `git show`). No plan needed.
 
-        result = run_git_sync(args, cwd=root)
-        if not result.ok:
-            return JetsamError(
-                error="git_error",
-                message=result.stderr.strip(),
-                recoverable=True,
-            ).to_dict()
+        Returns repo_root, sha, author, date, subject, body and, with stat,
+        `files` (path, added, deleted). With patch, the diff text. With path,
+        the file's content at rev. Text is cut at max_bytes (default 20,000)
+        and `truncated`/`total_bytes` say so.
 
-        entries = parse_log(result.stdout)
-        return [asdict(e) for e in entries]
+        Args:
+            rev: Commit, tag or branch. Must not begin with "-".
+            path: Return this file as it was at rev instead of the commit.
+            stat: Include per-file added/deleted counts (default: true).
+            patch: Include the diff text (default: false).
+            max_bytes: Byte cap for the patch or file content.
+            cwd: Repository to act on (see log).
+        """
+        root = _resolve_root(cwd)
+        root_error = _root_error(root, cwd)
+        if root_error is not None:
+            return root_error
+        assert root is not None
+        return reads.show(root, rev=rev, path=path, stat=stat, patch=patch, max_bytes=max_bytes)
+
+    @mcp.tool()
+    def runs(
+        branch: str | None = None,
+        workflow: str | None = None,
+        status: str | None = None,
+        limit: int = 20,
+        max_bytes: int = reads.DEFAULT_MAX_BYTES,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """GitHub Actions runs (replaces `gh run list`). GitHub only. No plan needed.
+
+        Returns repo_root and `runs` (databaseId, name, status, conclusion,
+        headBranch, headSha, createdAt; the URL is
+        https://github.com/<owner>/<repo>/actions/runs/<databaseId>).
+
+        Args:
+            branch: Only runs on this branch.
+            workflow: Workflow file name or id.
+            status: e.g. "failure", "in_progress", "success".
+            limit: Number of runs (default: 20).
+            max_bytes: Cap; whole trailing runs are dropped (default 20,000).
+            cwd: Repository to act on (see log).
+        """
+        root = _resolve_root(cwd)
+        root_error = _root_error(root, cwd)
+        if root_error is not None:
+            return root_error
+        assert root is not None
+        return reads.runs(
+            root, branch=branch, workflow=workflow, status=status, limit=limit,
+            max_bytes=max_bytes,
+        )
+
+    @mcp.tool()
+    def run_view(
+        run_id: int,
+        log_failed: bool = False,
+        max_bytes: int = reads.DEFAULT_MAX_BYTES,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """One Actions run (replaces `gh run view`). GitHub only. No plan needed.
+
+        Returns the run and its jobs. A job that did not succeed lists its steps
+        with conclusions; a successful job gives `steps_total` only. With
+        log_failed, `log_failed` holds the failed-step log, cut at max_bytes.
+
+        Args:
+            run_id: The run's databaseId (see runs).
+            log_failed: Include the failed-step log.
+            max_bytes: Byte cap for the log (default 20,000).
+            cwd: Repository to act on (see log).
+        """
+        root = _resolve_root(cwd)
+        root_error = _root_error(root, cwd)
+        if root_error is not None:
+            return root_error
+        assert root is not None
+        return reads.run_view(root, run_id=run_id, log_failed=log_failed, max_bytes=max_bytes)
+
+    @mcp.tool()
+    def api_get(
+        endpoint: str,
+        jq: str | None = None,
+        paginate: bool = False,
+        max_bytes: int = reads.DEFAULT_MAX_BYTES,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """GET any GitHub API endpoint (replaces `gh api` reads). GitHub only.
+
+        Never sends a method or body, so it cannot change state. An endpoint
+        that begins with "-" is refused. `{owner}` and `{repo}` expand from the
+        repository's remote. Output over max_bytes (default 20,000): a list loses
+        whole trailing entries; anything else is cut into `text`. `truncated`
+        and `total_bytes` say so.
+
+        Args:
+            endpoint: e.g. "repos/{owner}/{repo}/pulls/5/comments".
+            jq: A jq filter applied by gh, to return fewer bytes.
+            paginate: Fetch every page.
+            max_bytes: Byte cap.
+            cwd: Repository to act on (see log).
+        """
+        root = _resolve_root(cwd)
+        root_error = _root_error(root, cwd)
+        if root_error is not None:
+            return root_error
+        assert root is not None
+        return reads.api_get(root, endpoint, jq=jq, paginate=paginate, max_bytes=max_bytes)
 
     @mcp.tool()
     def diff(
@@ -436,6 +568,8 @@ def register_tools(mcp: FastMCP) -> None:
         root_error = _root_error(root, cwd)
         if root_error is not None:
             return root_error
+        if (bad := reads.check_refs(target=target)) is not None:
+            return bad
 
         if stat:
             args = ["diff", "--numstat"]

@@ -4,6 +4,7 @@ from dataclasses import asdict
 
 import click
 
+from jetsam.core import reads
 from jetsam.core.output import format_human_diff_stat, format_json
 from jetsam.git.parsers import parse_diff_numstat
 from jetsam.git.wrapper import run_git_sync
@@ -22,6 +23,10 @@ def diff(
 ) -> None:
     """Show diff with smart defaults."""
     json_mode = ctx.obj.get("json")
+    if (bad := reads.check_refs(target=target)) is not None:
+        click.echo(f"  \u2717 {bad['message']}", err=True)
+        ctx.exit(1)
+        return
 
     if json_mode or stat_only:
         # Use numstat for structured output

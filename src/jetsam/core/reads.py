@@ -66,6 +66,11 @@ def cap_list(items: list[Any], max_bytes: int) -> tuple[list[Any], bool]:
     return kept, len(kept) < len(items)
 
 
+def _cut_notice(cut: bool, total: int) -> dict[str, Any]:
+    """Envelope fields are present only when the output was cut."""
+    return {"truncated": True, "total_bytes": total} if cut else {}
+
+
 def repo_and_platform(root: str) -> tuple[str, str] | dict[str, Any]:
     """Return (repo_root, platform) from two git calls, or an error dict."""
     top = run_git_sync(["rev-parse", "--show-toplevel"], cwd=root, timeout=READ_TIMEOUT)
@@ -191,8 +196,8 @@ def show(
             return _git_error(res.stderr)
         content, cut, total = cap_text(res.stdout, max_bytes)
         return {
-            "repo_root": repo_root, "rev": rev, "path": path, "content": content,
-            "truncated": cut, "total_bytes": total,
+            "repo_root": repo_root, "path": path, "content": content,
+            **_cut_notice(cut, total),
         }
 
     fmt = "%H%x00%an%x00%aI%x00%s%x00%b"
@@ -205,11 +210,11 @@ def show(
     if len(parts) < 4:
         return _git_error(f"{rev} is not a commit")
     out: dict[str, Any] = {
-        "repo_root": repo_root, "rev": rev, "sha": parts[0], "author": parts[1],
+        "repo_root": repo_root, "sha": parts[0], "author": parts[1],
         "date": parts[2], "subject": parts[3],
-        "body": parts[4].strip() if len(parts) > 4 else "",
-        "truncated": False,
     }
+    if len(parts) > 4 and parts[4].strip():
+        out["body"] = parts[4].strip()
     if stat:
         ns = run_git_sync(
             ["show", "--numstat", "--format=", rev, "--"], cwd=root, timeout=READ_TIMEOUT
@@ -220,7 +225,7 @@ def show(
         if not pt.ok:
             return _git_error(pt.stderr)
         text, cut, total = cap_text(pt.stdout, max_bytes)
-        out.update({"patch": text, "truncated": cut, "total_bytes": total})
+        out.update({"patch": text, **_cut_notice(cut, total)})
     return out
 
 
@@ -270,7 +275,10 @@ def runs(
     if not ok:
         return _gh_error(data)
     kept, cut = cap_list(data, max_bytes)
-    return {"repo_root": repo_root, "runs": kept, "truncated": cut, "total": len(data)}
+    out: dict[str, Any] = {"repo_root": repo_root, "runs": kept}
+    if cut:
+        out.update({"truncated": True, "total": len(data)})
+    return out
 
 
 def run_view(
@@ -300,7 +308,7 @@ def run_view(
                               for s in steps]
         jobs.append(entry)
     out: dict[str, Any] = {k: v for k, v in data.items() if k != "jobs"}
-    out.update({"repo_root": repo_root, "jobs": jobs, "truncated": False})
+    out.update({"repo_root": repo_root, "jobs": jobs})
     if log_failed:
         okl, so, se = platform._run_gh(
             ["run", "view", str(run_id), "--log-failed"], timeout=READ_TIMEOUT
@@ -308,7 +316,7 @@ def run_view(
         if not okl:
             return _gh_error(se)
         text, cut, total = cap_text(so, max_bytes)
-        out.update({"log_failed": text, "truncated": cut, "total_bytes": total})
+        out.update({"log_failed": text, **_cut_notice(cut, total)})
     return out
 
 
@@ -340,16 +348,15 @@ def api_get(
     except json.JSONDecodeError:
         data = stdout  # --jq can print plain text
     total = len(stdout.encode())
-    out: dict[str, Any] = {
-        "repo_root": repo_root, "endpoint": endpoint, "truncated": False, "total_bytes": total,
-    }
+    out: dict[str, Any] = {"repo_root": repo_root}
     if total <= max_bytes:
         out["data"] = data
     elif isinstance(data, list):
-        out["data"], out["truncated"] = cap_list(data, max_bytes)
+        out["data"], _ = cap_list(data, max_bytes)
+        out.update({"truncated": True, "total_bytes": total})
     else:
         text, _, _ = cap_text(stdout, max_bytes)
-        out.update({"text": text, "truncated": True})
+        out.update({"text": text, "truncated": True, "total_bytes": total})
     return out
 
 

@@ -9,6 +9,8 @@
 - A repeated `--include` on `save` and `ship` adds each pattern (the MCP tools
   take a list). Each pattern must match a changed file. Before, only the last one
   applied.
+- An empty `include` (an empty string or list) is refused. Before, it meant no
+  filter.
 - An `include` pattern that matches no changed file is an error (exit 1, or a
   `commit_refused` result over MCP).
 - `save`, `ship` and `sync` print plan warnings when they execute without the

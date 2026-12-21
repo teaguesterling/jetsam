@@ -97,3 +97,47 @@ def test_mcp_include_takes_a_list(repo: Path, name: str) -> None:
 
     assert execute_plan(tools._get_store().load(result["plan_id"])).status == "ok"
     assert _committed(repo) == ["a.txt", "b.txt"]
+
+
+def _refused_cli(repo: Path, verb: list[str], *patterns: str) -> None:
+    head = _git(repo, "rev-parse", "HEAD")
+    args = [a for p in patterns for a in ("--include", p)]
+
+    result = CliRunner().invoke(cli, [*verb, "-m", "x", *args, "--execute"])
+
+    assert result.exit_code == 1, result.output
+    assert "empty" in result.output.lower()
+    assert _git(repo, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("patterns", [[""], ["", "a.txt"]])
+@pytest.mark.parametrize("verb", [["save"], ["ship", "--no-pr"]])
+def test_cli_empty_include_is_refused(repo: Path, verb, patterns) -> None:
+    _refused_cli(repo, verb, *patterns)
+
+
+@pytest.mark.parametrize("include", [[], "[]", "", [""], ["", "a.txt"]])
+@pytest.mark.parametrize("name", ["save", "ship"])
+def test_mcp_empty_include_is_refused(repo: Path, name: str, include) -> None:
+    """An empty filter names no file; it must not mean every modified file."""
+    head = _git(repo, "rev-parse", "HEAD")
+    kwargs = {"pr": False} if name == "ship" else {}
+    tool = _mcp(name)
+    # As a client call goes: a JSON string is parsed before it is validated.
+    meta = tool.fn_metadata
+    parsed = meta.pre_parse_json(
+        {"message": "x", "include": include, "cwd": str(repo), **kwargs}
+    )
+    result = tool.fn(**meta.arg_model.model_validate(parsed).model_dump_one_level())
+
+    assert result.get("error") == "commit_refused", result
+    assert "empty" in result["message"].lower()
+    assert _git(repo, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("verb", [["save"], ["ship", "--no-pr"]])
+def test_cli_without_include_still_commits_modified_files(repo: Path, verb) -> None:
+    result = CliRunner().invoke(cli, [*verb, "-m", "x", "--execute"])
+
+    assert result.exit_code == 0, result.output
+    assert _committed(repo) == ["a.txt", "b.txt"]

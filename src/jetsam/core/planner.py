@@ -1124,6 +1124,11 @@ def _scope_commit(
     """
     if files and not all(f.strip() for f in files):
         return [], [], "An empty or blank file name was given; nothing was committed"
+    # None means no filter; an empty list or string must not mean the same.
+    if files is None and include is not None:
+        given = [include] if isinstance(include, str) else include
+        if not given or not all(given):
+            return [], [], "An empty include pattern was given; nothing was committed"
     patterns = _patterns(include)
     variables = [v for v in _PATHSPEC_VARIABLES if v in os.environ]
     if variables and (files or (files is None and patterns)):

@@ -74,7 +74,8 @@ jetsam save [-m MESSAGE] [--include GLOB] [--exclude GLOB] [FILES...]
 **Options:**
 
 : `-m, --message` — Commit message. Auto-generated from file paths if omitted.
-: `--include` — Glob pattern to filter which files to stage.
+: `--include` — Glob pattern to filter which files to stage. Repeat it to add
+  patterns. Each pattern must match a changed file. An empty pattern is refused.
 : `--exclude` — Glob pattern to exclude files from staging.
 
 **Behavior:**
@@ -150,7 +151,8 @@ jetsam ship [-m MESSAGE] [--to BRANCH] [--no-pr] [--merge]
 : `--to` — Target branch for PR (default: main/master).
 : `--no-pr` — Skip PR creation.
 : `--merge` — Also merge the PR after creating it.
-: `--include` — Glob pattern for files to stage.
+: `--include` — Glob pattern for files to stage. Repeat it to add patterns. Each
+  pattern must match a changed file. An empty pattern is refused.
 : `--exclude` — Glob pattern to exclude files.
 
 **Behavior:**

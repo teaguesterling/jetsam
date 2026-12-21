@@ -4,7 +4,7 @@ import click
 
 from jetsam.config.manager import load_config
 from jetsam.core.executor import execute_plan
-from jetsam.core.output import format_json
+from jetsam.core.output import JetsamError, format_json
 from jetsam.core.planner import Plan, plan_save
 from jetsam.core.plans import generate_plan_id
 from jetsam.core.state import build_state
@@ -55,6 +55,11 @@ def save(
             _show_plan_human(plan)
         return
 
+    if plan.error:
+        error = JetsamError(error="commit_refused", message=plan.error)
+        click.echo(format_json(error.to_dict()) if json_mode else error.format_human())
+        ctx.exit(1)
+
     if not auto_execute and not json_mode:
         _show_plan_human(plan)
         if plan.warnings:
@@ -65,6 +70,10 @@ def save(
         if choice == "a":
             click.echo("  Aborted.")
             return
+
+    if auto_execute or json_mode:  # the prompt path has already shown them
+        for w in plan.warnings:
+            click.echo(f"  \u26a0 {w}", err=json_mode)
 
     result = execute_plan(plan)
 

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed — `save` and `ship` commit exactly the named files, and fail loudly
+
+- With `files` or `include`, other staged changes are no longer committed; they
+  stay staged.
+- An `include` pattern that matches no changed file is an error (exit 1, or a
+  `commit_refused` result over MCP).
+- `save`, `ship` and `sync` print plan warnings when they execute without the
+  prompt (on stderr with `--json`).
+- A staged rename is committed whole, also when only one of its names is given
+  (#38). If a new file sits at the old name, the commit is refused.
+
 ### Added — `tidy` and `finish` refuse to delete a lender submodule store
 
 `git worktree prune` deletes `<common>/worktrees/<name>/` for a worktree whose

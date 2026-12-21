@@ -188,6 +188,9 @@ def _exec_commit(step: PlanStep, cwd: str | None) -> StepResult:
     # Fall back to a bare commit only when a plan carries no file list (older
     # plans / steps that don't set one).
     files = step.params.get("files")
+    if files == []:
+        # modify_plan(exclude=...) removed every file; a bare commit would take the index.
+        return StepResult(step="commit", ok=False, error="No files left to commit")
     if files:
         result = run_git_sync(["commit", "-m", message, "--", *files], cwd=cwd)
     else:

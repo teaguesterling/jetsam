@@ -68,6 +68,9 @@ class RepoState:
     head_sha: str = ""
     repo_root: str = ""
     worktree: WorktreeInfo | None = None
+    # For plan building only, so left out of to_dict().
+    renames: dict[str, str] = field(default_factory=dict)  # staged: new path -> old path
+    prefix: str = ""  # cwd relative to repo_root
 
     # Computed fields for plan validation
     _state_hash: str = field(default="", repr=False)
@@ -119,7 +122,8 @@ class RepoState:
     def to_dict(self) -> dict[str, object]:
         """Convert to a JSON-serializable dict."""
         d = asdict(self)
-        d.pop("_state_hash", None)
+        for key in ("_state_hash", "renames", "prefix"):
+            d.pop(key, None)
         return d
 
 
@@ -163,6 +167,9 @@ def build_state(cwd: str | None = None) -> RepoState:
     root_result = run_git_sync(["rev-parse", "--show-toplevel"], cwd=cwd)
     repo_root = root_result.stdout.strip() if root_result.ok else ""
 
+    prefix_result = run_git_sync(["rev-parse", "--show-prefix"], cwd=cwd)
+    prefix = prefix_result.stdout.strip() if prefix_result.ok else ""
+
     # Detect worktree state
     worktree_info = _detect_worktree_info(cwd)
 
@@ -194,6 +201,12 @@ def build_state(cwd: str | None = None) -> RepoState:
         head_sha=head_sha,
         repo_root=repo_root,
         worktree=worktree_info,
+        renames={
+            f.path: f.original_path
+            for f in status.staged
+            if f.index_status == "R" and f.original_path
+        },
+        prefix=prefix,
     )
     state._state_hash = state.compute_hash()
     return state

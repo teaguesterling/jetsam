@@ -287,6 +287,10 @@ def register_tools(mcp: FastMCP) -> None:
             message=message, include=include, exclude=exclude, files=files,
             config=config,
         )
+        if plan.error:
+            return cast("PlanResult | JetsamErrorResult", JetsamError(
+                error="commit_refused", message=plan.error,
+            ).to_dict())
         _get_store().save(plan)
         return cast("PlanResult | JetsamErrorResult", plan.to_dict())
 
@@ -378,6 +382,10 @@ def register_tools(mcp: FastMCP) -> None:
             config=config,
             force_with_lease=force_with_lease, force=force,
         )
+        if plan.error:
+            return cast("PlanResult | JetsamErrorResult", JetsamError(
+                error="commit_refused", message=plan.error,
+            ).to_dict())
         _get_store().save(plan)
         return cast("PlanResult | JetsamErrorResult", plan.to_dict())
 

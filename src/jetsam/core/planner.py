@@ -85,7 +85,7 @@ def plan_save(
     state: RepoState,
     plan_id: str,
     message: str | None = None,
-    include: str | None = None,
+    include: str | list[str] | None = None,
     exclude: str | None = None,
     files: list[str] | None = None,
     config: JetsamConfig | None = None,
@@ -303,7 +303,7 @@ def plan_ship(
     state: RepoState,
     plan_id: str,
     message: str | None = None,
-    include: str | None = None,
+    include: str | list[str] | None = None,
     exclude: str | None = None,
     files: list[str] | None = None,
     to: str | None = None,
@@ -1028,9 +1028,15 @@ def _is_noise(path: str, patterns: list[str]) -> bool:
     return False
 
 
+def _patterns(include: str | list[str] | None) -> list[str]:
+    """`include` as a list of glob patterns; empty strings are dropped."""
+    given = [include] if isinstance(include, str) else include or []
+    return [p for p in given if p]
+
+
 def _resolve_files(
     state: RepoState,
-    include: str | None = None,
+    include: str | list[str] | None = None,
     exclude: str | None = None,
     files: list[str] | None = None,
     noise_paths: list[str] | None = None,
@@ -1051,14 +1057,15 @@ def _resolve_files(
     # Pool of candidates: unstaged + untracked (staged are already staged)
     candidates = state.unstaged + state.untracked
 
-    if include:
-        candidates = [f for f in candidates if fnmatch.fnmatch(f, include)]
+    patterns = _patterns(include)
+    if patterns:
+        candidates = [f for f in candidates if any(fnmatch.fnmatch(f, p) for p in patterns)]
 
     if exclude:
         candidates = [f for f in candidates if not fnmatch.fnmatch(f, exclude)]
 
     # If no include pattern, default to modified tracked files only (not untracked)
-    if not include:
+    if not patterns:
         candidates = [f for f in candidates if f in state.unstaged]
 
     # Never auto-stage agent/tool runtime churn (.kibitzer/, .jetsam/, *.sqlite …)
@@ -1101,7 +1108,7 @@ def root_relative(root: str, prefix: str, path: str) -> str:
 def _scope_commit(
     state: RepoState,
     target_files: list[str],
-    include: str | None,
+    include: str | list[str] | None,
     exclude: str | None,
     files: list[str] | None,
 ) -> tuple[list[str], list[str], str | None]:
@@ -1117,8 +1124,9 @@ def _scope_commit(
     """
     if files and not all(f.strip() for f in files):
         return [], [], "An empty or blank file name was given; nothing was committed"
+    patterns = _patterns(include)
     variables = [v for v in _PATHSPEC_VARIABLES if v in os.environ]
-    if variables and (files or (files is None and include)):
+    if variables and (files or (files is None and patterns)):
         return [], [], (
             f"{', '.join(variables)} is set and changes what a file name matches; "
             "unset it to commit named files; nothing was committed"
@@ -1139,7 +1147,11 @@ def _scope_commit(
     def matches(pattern: str | None, *paths: str) -> bool:
         return pattern is not None and any(fnmatch.fnmatch(p, pattern) for p in paths)
 
+    def included(*paths: str) -> bool:
+        return any(matches(p, *paths) for p in patterns)
+
     renames = list(state.renames.items())  # (new, old)
+    unmatched: list[str] = []
     halved: list[str] = []
     if files:
         named = True
@@ -1151,17 +1163,17 @@ def _scope_commit(
             f"{old} -> {new}" for new, old in renames
             if matches(exclude, new) != matches(exclude, old)
         ]
-    elif files is None and include:
+    elif files is None and patterns:
         named = True
         commit = target_files + [
-            f for f in state.staged if matches(include, f) and not matches(exclude, f)
+            f for f in state.staged if included(f) and not matches(exclude, f)
         ]
         # Excluding either name of a rename leaves the whole rename staged.
         excluded = {p for pair in renames if matches(exclude, *pair) for p in pair}
         commit = [f for f in commit if f not in excluded]
         target_files = [f for f in target_files if f not in excluded]
         renames = [
-            pair for pair in renames if matches(include, *pair) and not matches(exclude, *pair)
+            pair for pair in renames if included(*pair) and not matches(exclude, *pair)
         ]
     else:
         named = False
@@ -1183,6 +1195,9 @@ def _scope_commit(
             recreated.append(f"{old} (renamed to {new})")
 
     commit = list(dict.fromkeys(commit))
+    # Each include pattern must match, or one of several would be dropped unseen.
+    if files is None:
+        unmatched = [p for p in patterns if not any(matches(p, f) for f in commit)]
     linked = [
         p for p in dict.fromkeys([*commit, *target_files])
         if named and _locate(state.repo_root, state.prefix, p)[1]
@@ -1203,8 +1218,10 @@ def _scope_commit(
             "Committing the rename would also commit an unnamed new file at: "
             + ", ".join(recreated)
         )
-    elif named and not commit:
-        what = f"include pattern {include!r}" if not files else f"files after exclude {exclude!r}"
+    elif unmatched or (named and not commit):
+        what = f"files after exclude {exclude!r}"
+        if not files:
+            what = f"include pattern {', '.join(map(repr, unmatched or patterns))}"
         error = f"No changed files match {what}; nothing was committed"
     return stage, commit, error
 

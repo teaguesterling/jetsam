@@ -143,7 +143,7 @@ def build_state(cwd: str | None = None) -> RepoState:
 
     # Get status (branch, staged, unstaged, untracked)
     status_result = run_git_sync(
-        ["status", "--porcelain=v2", "--branch"], cwd=cwd
+        ["status", "--porcelain=v2", "--branch", "--renames"], cwd=cwd
     )
     status = parse_status(status_result.stdout) if status_result.ok else _empty_status()
 

@@ -62,6 +62,9 @@ class Plan:
     params: dict[str, Any] = field(default_factory=dict)
     repo_root: str = ""  # repo the plan was built for; confirm validates/executes here
     error: str | None = None  # the request cannot be met; never stored or serialized
+    # Stored for modify_plan, not serialized: staged renames (new -> old) and cwd.
+    renames: dict[str, str] = field(default_factory=dict)
+    prefix: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -167,6 +170,7 @@ def plan_save(
         scope=scope,
         warnings=warnings,
         params={"message": message, "include": include, "exclude": exclude, "files": files},
+        renames=state.renames, prefix=state.prefix,
     )
 
 
@@ -483,6 +487,7 @@ def plan_ship(
             "merge": merge,
             "draft": draft,
         },
+        renames=state.renames, prefix=state.prefix,
     )
 
 
@@ -1104,6 +1109,10 @@ def _scope_commit(
         commit = target_files + [
             f for f in state.staged if matches(include, f) and not matches(exclude, f)
         ]
+        # Excluding either name of a rename leaves the whole rename staged.
+        excluded = {p for pair in renames if matches(exclude, *pair) for p in pair}
+        commit = [f for f in commit if f not in excluded]
+        target_files = [f for f in target_files if f not in excluded]
         renames = [
             pair for pair in renames if matches(include, *pair) and not matches(exclude, *pair)
         ]
@@ -1123,7 +1132,7 @@ def _scope_commit(
     recreated: list[str] = []
     for new, old in renames:
         commit.extend(p for p in (new, old) if from_root(p) not in typed)
-        if exists(old) and from_root(old) not in {from_root(f) for f in target_files}:
+        if exists(old) and not any(covers(f, old) for f in target_files):
             recreated.append(f"{old} (renamed to {new})")
 
     commit = list(dict.fromkeys(commit))

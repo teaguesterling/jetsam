@@ -1052,6 +1052,10 @@ def register_tools(mcp: FastMCP) -> None:
             ).to_dict())
 
         plan_diff = update_plan(plan, message=message, exclude=exclude)
+        if "error" in plan_diff:
+            return cast("PlanResult | JetsamErrorResult", JetsamError(
+                error="commit_refused", message=plan_diff["error"],
+            ).to_dict())
         _get_store().save(plan)
         result = plan.to_dict()
         result["diff"] = plan_diff

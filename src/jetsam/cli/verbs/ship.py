@@ -62,17 +62,17 @@ def ship(
 
     json_mode = ctx.obj.get("json")
 
+    if plan.error:
+        error = JetsamError(error="commit_refused", message=plan.error)
+        click.echo(format_json(error.to_dict()) if json_mode else error.format_human())
+        ctx.exit(1)
+
     if dry_run:
         if json_mode:
             click.echo(format_json(plan.to_dict()))
         else:
             _show_plan_human(plan)
         return
-
-    if plan.error:
-        error = JetsamError(error="commit_refused", message=plan.error)
-        click.echo(format_json(error.to_dict()) if json_mode else error.format_human())
-        ctx.exit(1)
 
     if not auto_execute and not json_mode:
         _show_plan_human(plan)

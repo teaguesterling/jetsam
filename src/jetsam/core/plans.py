@@ -70,6 +70,8 @@ class PlanStore:
             "warnings": plan.warnings,
             "params": plan.params,
             "repo_root": plan.repo_root,
+            "renames": plan.renames,
+            "prefix": plan.prefix,
             "created_at": time.time(),
         }
         path = self.plans_dir / f"{plan.plan_id}.json"
@@ -109,6 +111,8 @@ class PlanStore:
             warnings=data.get("warnings", []),
             params=data.get("params", {}),
             repo_root=data.get("repo_root", ""),
+            renames=data.get("renames", {}),
+            prefix=data.get("prefix", ""),
         )
 
     def delete(self, plan_id: str) -> None:
@@ -134,6 +138,30 @@ class PlanStore:
         return removed
 
 
+def _halved_rename(plan: Plan, exclude: str) -> tuple[str, str] | None:
+    """The (new, old) rename of which only one side would stay in the commit."""
+    import fnmatch
+
+    base = os.path.join(plan.repo_root, plan.prefix)
+
+    def full(path: str) -> str:
+        return os.path.normpath(os.path.join(base, path))
+
+    kept = [
+        full(f)
+        for step in plan.steps if step.action == "commit"
+        for f in step.params.get("files", []) if not fnmatch.fnmatch(f, exclude)
+    ]
+
+    def covered(path: str) -> bool:  # a commit entry may be a directory
+        return any(full(path) == k or full(path).startswith(k + os.sep) for k in kept)
+
+    for new, old in plan.renames.items():
+        if covered(new) != covered(old):
+            return new, old
+    return None
+
+
 def update_plan(
     plan: Plan,
     message: str | None = None,
@@ -144,11 +172,20 @@ def update_plan(
 ) -> dict[str, Any]:
     """Update a plan's parameters and regenerate steps.
 
-    Returns a diff of what changed.
+    Returns a diff of what changed, or {"error": ...} with the plan untouched.
     """
     import fnmatch
 
     diff: dict[str, Any] = {}
+
+    if exclude is not None:
+        halved = _halved_rename(plan, exclude)
+        if halved:
+            new, old = halved
+            return {"error": (
+                f"Excluding {exclude!r} would commit only half of the rename "
+                f"{old} -> {new}; exclude both names or neither"
+            )}
 
     if message is not None:
         old_msg = plan.params.get("message")

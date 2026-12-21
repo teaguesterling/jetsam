@@ -439,16 +439,17 @@ def register_tools(mcp: FastMCP) -> None:
         """One commit, or one file at a revision (replaces `git show`). No plan needed.
 
         Returns repo_root, sha, author, date, subject, body and, with stat,
-        `files` (path, added, deleted). With patch, the diff text. With path,
-        the file's content at rev. Text is cut at max_bytes (default 20,000)
-        and `truncated`/`total_bytes` say so.
+        `files` (path, added, deleted). With patch, the diff text. With path
+        (or rev="REV:path"), the file's content at rev. The text parts and file
+        list share max_bytes (default 20,000); `truncated`/`total_bytes` say
+        what was cut.
 
         Args:
             rev: Commit, tag or branch. Must not begin with "-".
             path: Return this file as it was at rev instead of the commit.
             stat: Include per-file added/deleted counts (default: true).
             patch: Include the diff text (default: false).
-            max_bytes: Byte cap for the patch or file content.
+            max_bytes: Byte cap for the result.
             cwd: Repository to act on (see log).
         """
         root = _resolve_root(cwd)
@@ -502,12 +503,13 @@ def register_tools(mcp: FastMCP) -> None:
 
         Returns the run and its jobs. A job that did not succeed lists its steps
         with conclusions; a successful job gives `steps_total` only. With
-        log_failed, `log_failed` holds the failed-step log, cut at max_bytes.
+        log_failed, `log_failed` holds the failed-step log. Jobs and log share
+        max_bytes.
 
         Args:
             run_id: The run's databaseId (see runs).
             log_failed: Include the failed-step log.
-            max_bytes: Byte cap for the log (default 20,000).
+            max_bytes: Byte cap (default 20,000).
             cwd: Repository to act on (see log).
         """
         root = _resolve_root(cwd)
@@ -527,15 +529,16 @@ def register_tools(mcp: FastMCP) -> None:
     ) -> dict[str, Any]:
         """GET any GitHub API endpoint (replaces `gh api` reads). GitHub only.
 
-        Never sends a method or body, so it cannot change state. An endpoint
-        that begins with "-" is refused. `{owner}` and `{repo}` expand from the
-        repository's remote. Output over max_bytes (default 20,000): a list loses
-        whole trailing entries; anything else is cut into `text`. `truncated`
-        and `total_bytes` say so.
+        Never sends a method or body, so it cannot change state. The endpoint
+        must be a relative API path (no scheme, host or spaces). `{owner}` and
+        `{repo}` expand from the repository's remote. Output over max_bytes
+        (default 20,000): a list loses whole trailing entries; anything else is
+        cut into `text`. `truncated` and `total_bytes` say so.
 
         Args:
             endpoint: e.g. "repos/{owner}/{repo}/pulls/5/comments".
-            jq: A jq filter applied by gh, to return fewer bytes.
+            jq: A jq filter for the response, to return fewer bytes. It runs
+                without environment variables or modules.
             paginate: Fetch every page.
             max_bytes: Byte cap.
             cwd: Repository to act on (see log).

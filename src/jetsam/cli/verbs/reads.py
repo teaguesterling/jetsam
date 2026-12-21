@@ -47,17 +47,28 @@ _MAX = click.option(
 )
 
 
-@click.command()
-@click.argument("rev", default="HEAD")
+_SHOW_FORMS = (
+    "jetsam show takes [REV] or REV:path, with --path, --patch or --no-stat. "
+    "For history, ranges or other formats use jetsam log; for a diff use jetsam diff."
+)
+
+
+@click.command(context_settings={"ignore_unknown_options": True})
+@click.argument("args", nargs=-1, type=click.UNPROCESSED, metavar="[REV]")
+@click.option("--stat", "_stat", is_flag=True, help="Per-file counts (the default)")
 @click.option("--path", default=None, help="Show this file as it was at REV")
 @click.option("--patch", is_flag=True, help="Include the diff text")
 @click.option("--no-stat", is_flag=True, help="Leave out per-file counts")
 @_MAX
 @click.pass_context
 def show(
-    ctx: click.Context, rev: str, path: str | None, patch: bool, no_stat: bool, max_bytes: int
+    ctx: click.Context, args: tuple[str, ...], _stat: bool, path: str | None, patch: bool,
+    no_stat: bool, max_bytes: int,
 ) -> None:
-    """Show one commit (metadata, stat, --patch) or one file at a revision."""
+    """Show one commit (metadata, stat, --patch) or one file (REV:path)."""
+    if len(args) > 1 or (args and args[0].startswith("-")):
+        raise click.UsageError(f"not supported: {' '.join(args)}. {_SHOW_FORMS}")
+    rev = args[0] if args else "HEAD"
     r = reads.show(os.getcwd(), rev, path, not no_stat, patch, max_bytes)
     if "error" in r or "content" in r:
         _emit(ctx, r, r.get("content"))
@@ -109,7 +120,7 @@ def run_view(ctx: click.Context, run_id: int, log_failed: bool, max_bytes: int) 
 
 @click.command("api-get")
 @click.argument("endpoint")
-@click.option("--jq", default=None, help="jq filter applied by gh")
+@click.option("--jq", default=None, help="jq filter for the response (needs jq)")
 @click.option("--paginate", is_flag=True)
 @_MAX
 @click.pass_context

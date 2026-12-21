@@ -97,6 +97,12 @@ def format_human_log(entries: list[dict[str, Any]]) -> str:
     """Format log entries for human reading."""
     lines: list[str] = []
     for entry in entries:
+        if entry.get("truncated"):
+            lines.append(
+                f"  [truncated: showing {entry['returned']} of {entry['total']} commits;"
+                " raise --max-bytes]"
+            )
+            continue
         sha = entry.get("short_sha", entry.get("sha", "???")[:7])
         msg = entry.get("message", "")
         author = entry.get("author", "")

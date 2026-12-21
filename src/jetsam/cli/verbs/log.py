@@ -40,9 +40,10 @@ def log(
         ctx.exit(1)
         return
 
-    if stat or body:
-        # New shapes: compact, like the other read verbs.
-        click.echo(json.dumps(result, separators=(",", ":"), default=str))
+    cut = bool(result) and bool(result[-1].get("truncated"))
+    if stat or body or (cut and ctx.obj.get("json")):
+        # Compact for the new shapes, and for a cut list so that it stays near the cap.
+        click.echo(json.dumps(result, separators=(",", ":"), default=str, ensure_ascii=False))
     elif ctx.obj.get("json"):
         click.echo(format_json(result))
     else:

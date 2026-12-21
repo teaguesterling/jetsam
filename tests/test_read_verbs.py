@@ -205,7 +205,7 @@ class TestApiGet:
         calls, replies = fake_gh
         replies["repos/own/proj"] = json.dumps({"full_name": "own/proj"})
         r = tool("api_get")(cwd=str(repo), endpoint="repos/own/proj", jq=".full_name")
-        assert r["data"] == {"full_name": "own/proj"}
+        assert r["data"] == "own/proj\n"  # jq runs here, on the mocked response
         assert "--method" not in calls[0] and "-X" not in calls[0]
 
     @pytest.mark.parametrize("endpoint", ["-X", "--method=POST", "-f", "--input"])

@@ -6,16 +6,21 @@ calls `build_state`: the repo and platform come from two git subprocesses.
 
 Two rules hold for every verb here:
 
-* A ref, rev or endpoint that begins with `-` is refused, and paths come after
-  `--`. Otherwise git would read the value as an option (`--output=/x`).
-* Output is capped at `max_bytes` (default 20,000). Structured lists lose
-  whole trailing entries; text fields are cut at the byte count. Either way
-  the result says `truncated: true` and gives the full size.
+* A ref or rev that begins with `-` is refused, and paths come after `--`.
+  Otherwise git would read the value as an option (`--output=/x`). An API
+  endpoint must be a relative path, so it cannot name another host.
+* Output is capped at `max_bytes` (default 20,000) bytes of UTF-8, shared by
+  the variable-size parts of a result. Lists lose whole trailing entries; text
+  is cut at the byte count. Either way the result says `truncated: true` and
+  gives the full size.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import subprocess
 from typing import Any
 
 from jetsam.core.output import JetsamError
@@ -27,14 +32,31 @@ READ_TIMEOUT = 30.0
 
 _REC = "\x1e"
 
+# A relative GitHub API path: an optional "/", a first segment that cannot be a
+# host name or a scheme (no "." or ":"), then printable ASCII without spaces,
+# "\" or "#". gh sends a value with "://" to whatever URL it names.
+_ENDPOINT = re.compile(
+    r"/?[A-Za-z0-9_][A-Za-z0-9_-]*"
+    r"(?:/[!\"$->@-\[\]-~]*)?"
+    r"(?:\?[!\"$-\[\]-~]*)?"
+)
+# jq's module keywords read files; `.include` and {include: 1} are plain data.
+_JQ_MODULES = re.compile(r'(?<![.$\w"])(?:import|include)(?![\w:])|modulemeta')
+# "REV:path", where a ":" inside braces (a reflog date) belongs to REV.
+_REV_PATH = re.compile(r"((?:[^:{]|\{[^}]*\})+):(.*)", re.DOTALL)
+
+
+def _refused(message: str, action: str) -> dict[str, Any]:
+    return JetsamError(
+        error="bad_argument", message=message, suggested_action=action, recoverable=True
+    ).to_dict()
+
 
 def bad_argument(name: str, value: str) -> dict[str, Any]:
-    return JetsamError(
-        error="bad_argument",
-        message=f"{name} {value!r} begins with '-', so git would read it as an option.",
-        suggested_action="Pass a ref, path or endpoint that does not begin with '-'.",
-        recoverable=True,
-    ).to_dict()
+    return _refused(
+        f"{name} {value!r} begins with '-', so git would read it as an option.",
+        "Pass a value that does not begin with '-'. Options are separate parameters.",
+    )
 
 
 def check_refs(**named: str | None) -> dict[str, Any] | None:
@@ -45,8 +67,11 @@ def check_refs(**named: str | None) -> dict[str, Any] | None:
     return None
 
 
-def _git_error(stderr: str) -> dict[str, Any]:
-    return JetsamError(error="git_error", message=stderr.strip(), recoverable=True).to_dict()
+def _git_error(stderr: str, action: str | None = None) -> dict[str, Any]:
+    message, _, _ = cap_text(stderr.strip(), DEFAULT_MAX_BYTES)
+    return JetsamError(
+        error="git_error", message=message, suggested_action=action, recoverable=True
+    ).to_dict()
 
 
 def cap_text(text: str, max_bytes: int) -> tuple[str, bool, int]:
@@ -58,10 +83,16 @@ def cap_text(text: str, max_bytes: int) -> tuple[str, bool, int]:
     return data[:max_bytes].decode(errors="ignore"), True, total
 
 
+def _size(value: Any) -> int:
+    """UTF-8 bytes of a value as compact JSON."""
+    text = json.dumps(value, default=str, ensure_ascii=False, separators=(",", ":"))
+    return len(text.encode())
+
+
 def cap_list(items: list[Any], max_bytes: int) -> tuple[list[Any], bool]:
     """Drop whole trailing entries until the JSON size fits max_bytes."""
     kept = list(items)
-    while kept and len(json.dumps(kept, default=str).encode()) > max_bytes:
+    while kept and _size(kept) > max_bytes:
         kept.pop()
     return kept, len(kept) < len(items)
 
@@ -181,9 +212,14 @@ def show(
     patch: bool = False,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> dict[str, Any]:
-    """One commit (metadata, stat, optional patch) or one file at a revision."""
+    """One commit (metadata, stat, optional patch) or one file at a revision.
+
+    `rev` may be "REV:path", which is the same as rev=REV with path=path.
+    """
     if (err := check_refs(rev=rev)) is not None:
         return err
+    if path is None and (spec := _REV_PATH.fullmatch(rev)):
+        rev, path = spec.group(1), spec.group(2)
     base = repo_and_platform(root)
     if isinstance(base, dict):
         return base
@@ -200,32 +236,60 @@ def show(
             **_cut_notice(cut, total),
         }
 
+    # Resolve first: `git show <annotated tag>` prints the tag before the commit.
+    found = run_git_sync(
+        ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"],
+        cwd=root, timeout=READ_TIMEOUT,
+    )
+    if not found.ok:
+        return _git_error(
+            f"{rev!r} is not one commit.",
+            "Pass one commit, tag or branch, or REV:path for a file. "
+            "For a range use log (jetsam log --rev A..B) or diff.",
+        )
+    sha = found.stdout.strip()
+
     fmt = "%H%x00%an%x00%aI%x00%s%x00%b"
     meta = run_git_sync(
-        ["show", "--no-patch", f"--format={fmt}", rev, "--"], cwd=root, timeout=READ_TIMEOUT
+        ["show", "--no-patch", f"--format={fmt}", sha, "--"], cwd=root, timeout=READ_TIMEOUT
     )
     if not meta.ok:
         return _git_error(meta.stderr)
-    parts = meta.stdout.rstrip("\n").split("\x00", 4)
-    if len(parts) < 4:
-        return _git_error(f"{rev} is not a commit")
-    out: dict[str, Any] = {
-        "repo_root": repo_root, "sha": parts[0], "author": parts[1],
-        "date": parts[2], "subject": parts[3],
-    }
-    if len(parts) > 4 and parts[4].strip():
-        out["body"] = parts[4].strip()
+    full_sha, author, date, subject, message = meta.stdout.rstrip("\n").split("\x00", 4)
+
+    budget = max_bytes
+    total = 0
+    cut = False
+
+    def take(text: str) -> str:
+        """Cut one text part to what is left of the shared budget."""
+        nonlocal budget, total, cut
+        kept, was_cut, size = cap_text(text, budget)
+        budget -= len(kept.encode())
+        total += size
+        cut = cut or was_cut
+        return kept
+
+    out: dict[str, Any] = {"repo_root": repo_root, "sha": full_sha}
+    out.update({"author": take(author), "date": date, "subject": take(subject)})
+    if message.strip():
+        out["body"] = take(message.strip())
     if stat:
         ns = run_git_sync(
-            ["show", "--numstat", "--format=", rev, "--"], cwd=root, timeout=READ_TIMEOUT
+            ["show", "--numstat", "--format=", sha, "--"], cwd=root, timeout=READ_TIMEOUT
         )
-        out["files"] = parse_numstat(ns.stdout) if ns.ok else []
+        files = parse_numstat(ns.stdout) if ns.ok else []
+        out["files"], files_cut = cap_list(files, budget)
+        if out["files"]:
+            budget -= _size(out["files"])
+        total += _size(files)
+        cut = cut or files_cut
     if patch:
-        pt = run_git_sync(["show", "--format=", rev, "--"], cwd=root, timeout=READ_TIMEOUT)
+        pt = run_git_sync(["show", "--format=", sha, "--"], cwd=root, timeout=READ_TIMEOUT)
         if not pt.ok:
             return _git_error(pt.stderr)
-        text, cut, total = cap_text(pt.stdout, max_bytes)
-        out.update({"patch": text, **_cut_notice(cut, total)})
+        out["patch"] = take(pt.stdout)
+    out.update(_cut_notice(cut, total))
     return out
 
 
@@ -288,6 +352,10 @@ def run_view(
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> dict[str, Any]:
     """One run: jobs and steps; with log_failed, the failed-step log (capped)."""
+    if run_id < 1:
+        return _refused(
+            f"run_id {run_id} is not a run id.", "Pass the databaseId that runs returns."
+        )
     gh = _github(root)
     if isinstance(gh, dict):
         return gh
@@ -308,16 +376,40 @@ def run_view(
                               for s in steps]
         jobs.append(entry)
     out: dict[str, Any] = {k: v for k, v in data.items() if k != "jobs"}
-    out.update({"repo_root": repo_root, "jobs": jobs})
+    # With a log to show, the jobs get at most half of the cap.
+    kept, cut = cap_list(jobs, max_bytes // 2 if log_failed else max_bytes)
+    total = _size(jobs) if jobs else 0
+    out.update({"repo_root": repo_root, "jobs": kept})
     if log_failed:
         okl, so, se = platform._run_gh(
             ["run", "view", str(run_id), "--log-failed"], timeout=READ_TIMEOUT
         )
         if not okl:
             return _gh_error(se)
-        text, cut, total = cap_text(so, max_bytes)
-        out.update({"log_failed": text, **_cut_notice(cut, total)})
+        text, log_cut, log_total = cap_text(so, max_bytes - (_size(kept) if kept else 0))
+        out["log_failed"] = text
+        cut = cut or log_cut
+        total += log_total
+    out.update(_cut_notice(cut, total))
     return out
+
+
+def _run_jq(filter_: str, text: str) -> tuple[bool, str]:
+    """Run jq on `text` with an empty environment. Returns (ok, output or error).
+
+    The leading space keeps a filter from being read as a jq option.
+    """
+    exe = shutil.which("jq")
+    if exe is None:
+        return False, "the jq parameter needs the jq program; it is not on PATH"
+    try:
+        proc = subprocess.run(
+            [exe, "-r", "-c", f" {filter_}"], input=text, capture_output=True,
+            encoding="utf-8", errors="replace", env={}, timeout=READ_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"jq timed out after {READ_TIMEOUT}s"
+    return (True, proc.stdout) if proc.returncode == 0 else (False, proc.stderr)
 
 
 def api_get(
@@ -327,26 +419,41 @@ def api_get(
     paginate: bool = False,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> dict[str, Any]:
-    """GET any GitHub API endpoint. Never sends a body or a method."""
-    if (err := check_refs(endpoint=endpoint)) is not None:
-        return err
+    """GET any GitHub API endpoint. Never sends a body or a method.
+
+    `jq` runs here, not in gh, so that the filter cannot read the environment.
+    """
+    if "://" in endpoint or not _ENDPOINT.fullmatch(endpoint):
+        return _refused(
+            f"endpoint {endpoint!r} is not a relative GitHub API path.",
+            "Pass a path such as repos/{owner}/{repo}/pulls: no scheme, host, "
+            "spaces or leading '-'. Percent-encode other characters.",
+        )
+    if jq and (_JQ_MODULES.search(jq) or "\x00" in jq):
+        return _refused(
+            "jq filters cannot use import, include or modulemeta.",
+            "Write the filter without modules.",
+        )
     gh = _github(root)
     if isinstance(gh, dict):
         return gh
     repo_root, platform = gh
-    # No -X/-f/-F/--input is ever added; a leading '-' endpoint is refused above.
+    # No -X/-f/-F/--input is ever added, and the grammar refuses a leading '-'.
     args = ["api", endpoint]
     if paginate:
         args.append("--paginate")
-    if jq:
-        args.append(f"--jq={jq}")
     ok, stdout, stderr = platform._run_gh(args, timeout=READ_TIMEOUT)
     if not ok:
         return _gh_error(stderr)
+    if jq:
+        ok, stdout = _run_jq(jq, stdout)
+        if not ok:
+            message, _, _ = cap_text(stdout.strip(), DEFAULT_MAX_BYTES)
+            return JetsamError(error="jq_error", message=message, recoverable=True).to_dict()
     try:
         data: Any = json.loads(stdout)
     except json.JSONDecodeError:
-        data = stdout  # --jq can print plain text
+        data = stdout  # jq can print plain text
     total = len(stdout.encode())
     out: dict[str, Any] = {"repo_root": repo_root}
     if total <= max_bytes:
@@ -361,4 +468,5 @@ def api_get(
 
 
 def _gh_error(message: Any) -> dict[str, Any]:
-    return JetsamError(error="gh_error", message=str(message).strip(), recoverable=True).to_dict()
+    text, _, _ = cap_text(str(message).strip(), DEFAULT_MAX_BYTES)
+    return JetsamError(error="gh_error", message=text, recoverable=True).to_dict()

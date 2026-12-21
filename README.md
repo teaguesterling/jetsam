@@ -208,8 +208,14 @@ Jetsam auto-detects GitHub and GitLab from remote URLs:
 
 Read verbs (`log`, `show`, `runs`, `run-view`, `api-get`, `diff`) need no plan and no
 confirm. Output is capped at 20,000 bytes by default; pass `--max-bytes` (CLI) or `max_bytes`
-(MCP) to raise it. A ref, path or endpoint that begins with `-` is refused, so it cannot
-become a git option.
+(MCP) to raise it. A ref or path that begins with `-` is refused, so it cannot become a
+git option.
+
+`show` takes one commit, tag or branch, or `REV:path` for a file at a revision. It does not
+take other `git show` options; use `log` for history and ranges, and `diff` for diffs.
+
+`api-get` takes a relative GitHub API path only (no scheme, host or spaces). Its `jq` filter
+runs in the local `jq` program with no environment variables and no modules.
 
 Git pass-through: any unrecognized command is forwarded to git.
 

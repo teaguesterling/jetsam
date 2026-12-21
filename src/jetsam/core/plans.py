@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from jetsam.core.planner import Plan, PlanStep
+from jetsam.core.planner import Plan, PlanStep, root_relative
 
 PLAN_TTL_SECONDS = 300  # 5 minutes
 
@@ -138,23 +138,41 @@ class PlanStore:
         return removed
 
 
+def _full(plan: Plan, path: str) -> str:
+    relative = root_relative(plan.repo_root, plan.prefix, path)
+    return os.path.normpath(os.path.join(plan.repo_root, relative))
+
+
+def _still_covered(plan: Plan, exclude: str) -> str | None:
+    """A commit entry `exclude` drops that a kept directory entry still holds."""
+    import fnmatch
+
+    for step in plan.steps:
+        if step.action != "commit":
+            continue
+        files = step.params.get("files", [])
+        kept = [_full(plan, f) for f in files if not fnmatch.fnmatch(f, exclude)]
+        for f in files:
+            if fnmatch.fnmatch(f, exclude) and any(
+                _full(plan, f).startswith(k + os.sep) for k in kept
+            ):
+                return str(f)
+    return None
+
+
 def _halved_rename(plan: Plan, exclude: str) -> tuple[str, str] | None:
     """The (new, old) rename of which only one side would stay in the commit."""
     import fnmatch
 
-    base = os.path.join(plan.repo_root, plan.prefix)
-
-    def full(path: str) -> str:
-        return os.path.normpath(os.path.join(base, path))
-
     kept = [
-        full(f)
+        _full(plan, f)
         for step in plan.steps if step.action == "commit"
         for f in step.params.get("files", []) if not fnmatch.fnmatch(f, exclude)
     ]
 
     def covered(path: str) -> bool:  # a commit entry may be a directory
-        return any(full(path) == k or full(path).startswith(k + os.sep) for k in kept)
+        full = _full(plan, path)
+        return any(full == k or full.startswith(k + os.sep) for k in kept)
 
     for new, old in plan.renames.items():
         if covered(new) != covered(old):
@@ -185,6 +203,12 @@ def update_plan(
             return {"error": (
                 f"Excluding {exclude!r} would commit only half of the rename "
                 f"{old} -> {new}; exclude both names or neither"
+            )}
+        covered = _still_covered(plan, exclude)
+        if covered:
+            return {"error": (
+                f"Excluding {exclude!r} would not remove {covered}: a directory in the "
+                "plan still holds it; name the files instead of the directory"
             )}
 
     if message is not None:

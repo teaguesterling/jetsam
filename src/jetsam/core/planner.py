@@ -1068,6 +1068,16 @@ def _resolve_files(
     return candidates
 
 
+def root_relative(root: str, prefix: str, path: str) -> str:
+    """`path` (absolute, or relative to `prefix`) relative to the repository root.
+
+    Symlinked parent directories are resolved, as git does. The last component
+    is kept as given, so a symlink file is still the link.
+    """
+    parent, name = os.path.split(os.path.join(root, prefix, path).rstrip("/"))
+    return os.path.relpath(os.path.join(os.path.realpath(parent), name), os.path.realpath(root))
+
+
 def _scope_commit(
     state: RepoState,
     target_files: list[str],
@@ -1085,7 +1095,7 @@ def _scope_commit(
     base = os.path.join(state.repo_root, state.prefix)
 
     def from_root(path: str) -> str:
-        return os.path.relpath(os.path.join(base, path), state.repo_root)
+        return root_relative(state.repo_root, state.prefix, path)
 
     def covers(named_path: str, path: str) -> bool:
         parent, child = from_root(named_path), from_root(path)
@@ -1098,11 +1108,16 @@ def _scope_commit(
         return pattern is not None and any(fnmatch.fnmatch(p, pattern) for p in paths)
 
     renames = list(state.renames.items())  # (new, old)
+    halved: list[str] = []
     if files:
         named = True
         commit = list(target_files)
         renames = [
             pair for pair in renames if any(covers(f, p) for f in commit for p in pair)
+        ]
+        halved = [
+            f"{old} -> {new}" for new, old in renames
+            if matches(exclude, new) != matches(exclude, old)
         ]
     elif files is None and include:
         named = True
@@ -1137,7 +1152,12 @@ def _scope_commit(
 
     commit = list(dict.fromkeys(commit))
     error = None
-    if recreated:
+    if halved:
+        error = (
+            f"Excluding {exclude!r} would commit only half of the rename "
+            f"{', '.join(halved)}; exclude both names or neither"
+        )
+    elif recreated:
         error = (
             "Committing the rename would also commit an unnamed new file at: "
             + ", ".join(recreated)

@@ -77,6 +77,9 @@ All workflow verbs (`save`, `sync`, `ship`, `switch`, `start`, `finish`, `tidy`,
 
 **ship** `[-m MESSAGE] [--to BRANCH] [--no-pr] [--merge] [--include GLOB] [--exclude GLOB] [FILES...]`
 
+Each name in `FILES...` is a literal path: a file or a directory. A quoted glob
+does not expand. To select by pattern, use `--include GLOB`.
+
 **sync** `[--strategy rebase|merge]`
 
 **switch** `BRANCH [-c/--create]`

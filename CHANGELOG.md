@@ -11,7 +11,11 @@
 - `save`, `ship` and `sync` print plan warnings when they execute without the
   prompt (on stderr with `--json`).
 - A staged rename is committed whole, also when only one of its names is given
-  (#38). If a new file sits at the old name, the commit is refused.
+  (#38). If a new file sits at the old name, the commit is refused. An
+  `exclude` that matches only one of the two names is refused.
+- A named file is a literal path. A quoted glob given as a file name
+  (`jetsam save 'src/*.py'`) no longer expands: use `--include 'src/*.py'`.
+- `modify_plan` refuses an `exclude` that a directory in the plan still covers.
 
 ### Added — `tidy` and `finish` refuse to delete a lender submodule store
 

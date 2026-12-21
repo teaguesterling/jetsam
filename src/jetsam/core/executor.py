@@ -169,12 +169,21 @@ def _execute_step(
     return result
 
 
+def _literal(files: list[str]) -> list[str]:
+    """Pathspecs that match each name as written, not as a pattern.
+
+    Per path, not `git --literal-pathspecs`: that flag reaches the commit hooks
+    as GIT_LITERAL_PATHSPECS, and their globs then match nothing.
+    """
+    return [f":(literal){f}" for f in files]
+
+
 def _exec_stage(step: PlanStep, cwd: str | None) -> StepResult:
     files = step.params.get("files", [])
     if not files:
         return StepResult(step="stage", ok=True, details={"files": 0})
 
-    result = run_git_sync(["--literal-pathspecs", "add", "--", *files], cwd=cwd)
+    result = run_git_sync(["add", "--", *_literal(files)], cwd=cwd)
     if result.ok:
         return StepResult(step="stage", ok=True, details={"files": len(files)})
     return StepResult(step="stage", ok=False, error=result.stderr.strip())
@@ -192,9 +201,7 @@ def _exec_commit(step: PlanStep, cwd: str | None) -> StepResult:
         # modify_plan(exclude=...) removed every file; a bare commit would take the index.
         return StepResult(step="commit", ok=False, error="No files left to commit")
     if files:
-        result = run_git_sync(
-            ["--literal-pathspecs", "commit", "-m", message, "--", *files], cwd=cwd
-        )
+        result = run_git_sync(["commit", "-m", message, "--", *_literal(files)], cwd=cwd)
     else:
         result = run_git_sync(["commit", "-m", message], cwd=cwd)
     if result.ok:
@@ -208,9 +215,7 @@ def _exec_commit(step: PlanStep, cwd: str | None) -> StepResult:
 def _commit_failure(result: GitResult, files: list[str] | None, cwd: str | None) -> str:
     """Say why a commit failed; git reports "nothing to commit" on stdout only."""
     if files:
-        status = run_git_sync(
-            ["--literal-pathspecs", "status", "--porcelain", "--", *files], cwd=cwd
-        )
+        status = run_git_sync(["status", "--porcelain", "--", *_literal(files)], cwd=cwd)
         if status.ok and not status.stdout.strip():
             return f"nothing to commit for: {', '.join(files)}"
     return result.stderr.strip() or result.stdout.strip()

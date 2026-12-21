@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from dataclasses import asdict
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
     from jetsam.platforms.base import Platform
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
+from mcp.types import TextContent
 
 from jetsam.config.manager import load_config
 from jetsam.config.runtime import SYNC_STRATEGIES
@@ -229,6 +232,23 @@ def _invalid_argument_error(
         message=f"Invalid {param} {value!r}; expected one of {list(allowed)}.",
         recoverable=True,
     ).to_dict()
+
+
+_COMPACT_TOOLS = ("log", "show", "runs", "run_view", "api_get")
+
+
+class _CompactResult(FuncMetadata):
+    """Make the text of a result one compact JSON value.
+
+    FastMCP indents its JSON and sends a list as one block per entry. The
+    output schema and the structured result stay as FastMCP makes them.
+    """
+
+    def convert_result(self, result: Any) -> Any:
+        text = json.dumps(result, separators=(",", ":"), ensure_ascii=False, default=str)
+        content = [TextContent(type="text", text=text)]
+        converted = super().convert_result(result)
+        return (content, converted[1]) if isinstance(converted, tuple) else content
 
 
 def register_tools(mcp: FastMCP) -> None:
@@ -504,7 +524,7 @@ def register_tools(mcp: FastMCP) -> None:
         Returns the run and its jobs. A job that did not succeed lists its steps
         with conclusions; a successful job gives `steps_total` only. With
         log_failed, `log_failed` holds the failed-step log. Jobs and log share
-        max_bytes.
+        max_bytes; a log over its share keeps the end.
 
         Args:
             run_id: The run's databaseId (see runs).
@@ -538,7 +558,8 @@ def register_tools(mcp: FastMCP) -> None:
         Args:
             endpoint: e.g. "repos/{owner}/{repo}/pulls/5/comments".
             jq: A jq filter for the response, to return fewer bytes. It runs
-                without environment variables or modules.
+                without environment variables or modules. `data` is then jq's
+                output as text, as `jq -r -c` prints it.
             paginate: Fetch every page.
             max_bytes: Byte cap.
             cwd: Repository to act on (see log).
@@ -1289,3 +1310,7 @@ def register_tools(mcp: FastMCP) -> None:
             return cfg.to_dict()
 
         return get_runtime().to_dict()
+
+    for name in _COMPACT_TOOLS:  # the read verbs: their bytes are the agent's tokens
+        registered = mcp._tool_manager._tools[name]
+        registered.fn_metadata = _CompactResult(**dict(registered.fn_metadata))

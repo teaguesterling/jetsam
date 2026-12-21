@@ -215,7 +215,10 @@ git option.
 take other `git show` options; use `log` for history and ranges, and `diff` for diffs.
 
 `api-get` takes a relative GitHub API path only (no scheme, host or spaces). Its `jq` filter
-runs in the local `jq` program with no environment variables and no modules.
+runs in the local `jq` program with no environment variables and no modules; the result is
+`jq`'s text, so `"1.10"` stays `1.10`.
+
+`run-view --log-failed` prints only the failed log. A log over the cap keeps its end.
 
 Git pass-through: any unrecognized command is forwarded to git.
 

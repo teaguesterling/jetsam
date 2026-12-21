@@ -97,6 +97,9 @@ def format_human_log(entries: list[dict[str, Any]]) -> str:
     """Format log entries for human reading."""
     lines: list[str] = []
     for entry in entries:
+        if "text" in entry:  # one commit over the cap, cut
+            lines.append(f"  {entry['text']}")
+            continue
         if entry.get("truncated"):
             lines.append(
                 f"  [truncated: showing {entry['returned']} of {entry['total']} commits;"

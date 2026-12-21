@@ -39,6 +39,7 @@ def run_git_sync(
             cmd,
             capture_output=True,
             text=True,
+            errors="replace",  # a latin-1 or binary file must not crash a read
             cwd=cwd,
             timeout=timeout,
         )

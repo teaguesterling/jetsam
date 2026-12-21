@@ -201,7 +201,7 @@ class TestRunView:
 
 
 class TestApiGet:
-    def test_returns_parsed_json(self, tool, repo, fake_gh):
+    def test_jq_output_is_returned_as_text(self, tool, repo, fake_gh):
         calls, replies = fake_gh
         replies["repos/own/proj"] = json.dumps({"full_name": "own/proj"})
         r = tool("api_get")(cwd=str(repo), endpoint="repos/own/proj", jq=".full_name")

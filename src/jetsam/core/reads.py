@@ -17,6 +17,7 @@ Two rules hold for every verb here:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shutil
@@ -41,6 +42,7 @@ _ENDPOINT = re.compile(
     r"(?:\?[!\"$-\[\]-~]*)?"
 )
 # jq's module keywords read files; `.include` and {include: 1} are plain data.
+_JQ_STRING = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)
 _JQ_MODULES = re.compile(r'(?<![.$\w"])(?:import|include)(?![\w:])|modulemeta')
 # "REV:path", where a ":" inside braces (a reflog date) belongs to REV.
 _REV_PATH = re.compile(r"((?:[^:{]|\{[^}]*\})+):(.*)", re.DOTALL)
@@ -89,12 +91,54 @@ def _size(value: Any) -> int:
     return len(text.encode())
 
 
+def _has_modules(filter_: str) -> bool:
+    """True if a jq filter may load a module file.
+
+    Words inside string literals are data. A "#" starts a comment, which can
+    hide a quote, so such a filter is checked as it stands.
+    """
+    if "modulemeta" in filter_:  # also works inside "\\(...)"
+        return True
+    code = filter_ if "#" in filter_ else _JQ_STRING.sub(" ", filter_)
+    return _JQ_MODULES.search(code) is not None
+
+
+def cap_tail(text: str, max_bytes: int) -> tuple[str, bool, int]:
+    """Like cap_text, but keep the end (a log's error is there) and say so."""
+    data = text.encode()
+    total = len(data)
+    if total <= max_bytes:
+        return text, False, total
+    note = "[start of log cut]\n"
+    tail = data[total - max(max_bytes - len(note), 0):]
+    return note + tail.decode(errors="ignore"), True, total
+
+
 def cap_list(items: list[Any], max_bytes: int) -> tuple[list[Any], bool]:
     """Drop whole trailing entries until the JSON size fits max_bytes."""
-    kept = list(items)
-    while kept and _size(kept) > max_bytes:
-        kept.pop()
-    return kept, len(kept) < len(items)
+    size = 2  # the brackets
+    count = 0
+    for item in items:
+        size += _size(item) + (1 if count else 0)  # and the comma
+        if size > max_bytes:
+            break
+        count += 1
+    return items[:count], count < len(items)
+
+
+def cap_entries(items: list[Any], max_bytes: int) -> tuple[list[Any], bool]:
+    """cap_list, but a first entry over the cap gives a cut prefix of it."""
+    kept, cut = cap_list(items, max_bytes)
+    if cut and not kept:
+        text = json.dumps(items[0], default=str, ensure_ascii=False, separators=(",", ":"))
+        keep = max_bytes
+        while True:  # escaping and framing must fit under the cap too
+            kept = [{"text": cap_text(text, keep)[0], "truncated": True}]
+            over = _size(kept) - max_bytes
+            if over <= 0 or keep <= 0:
+                break
+            keep = max(keep - over, 0)
+    return kept, cut
 
 
 def _cut_notice(cut: bool, total: int) -> dict[str, Any]:
@@ -173,7 +217,7 @@ def log_commits(
                 e["files"] = parse_numstat(parts[6] if len(parts) > 6 else "")
             entries.append(e)
 
-    kept, cut = cap_list(entries, max_bytes)
+    kept, cut = cap_entries(entries, max_bytes)
     if cut:
         kept.append({"truncated": True, "total": len(entries), "returned": len(kept)})
     return kept
@@ -338,7 +382,7 @@ def runs(
     ok, data = platform._run_gh_json(args, timeout=READ_TIMEOUT)
     if not ok:
         return _gh_error(data)
-    kept, cut = cap_list(data, max_bytes)
+    kept, cut = cap_entries(data, max_bytes)
     out: dict[str, Any] = {"repo_root": repo_root, "runs": kept}
     if cut:
         out.update({"truncated": True, "total": len(data)})
@@ -377,7 +421,7 @@ def run_view(
         jobs.append(entry)
     out: dict[str, Any] = {k: v for k, v in data.items() if k != "jobs"}
     # With a log to show, the jobs get at most half of the cap.
-    kept, cut = cap_list(jobs, max_bytes // 2 if log_failed else max_bytes)
+    kept, cut = cap_entries(jobs, max_bytes // 2 if log_failed else max_bytes)
     total = _size(jobs) if jobs else 0
     out.update({"repo_root": repo_root, "jobs": kept})
     if log_failed:
@@ -386,7 +430,7 @@ def run_view(
         )
         if not okl:
             return _gh_error(se)
-        text, log_cut, log_total = cap_text(so, max_bytes - (_size(kept) if kept else 0))
+        text, log_cut, log_total = cap_tail(so, max_bytes - (_size(kept) if kept else 0))
         out["log_failed"] = text
         cut = cut or log_cut
         total += log_total
@@ -429,10 +473,11 @@ def api_get(
             "Pass a path such as repos/{owner}/{repo}/pulls: no scheme, host, "
             "spaces or leading '-'. Percent-encode other characters.",
         )
-    if jq and (_JQ_MODULES.search(jq) or "\x00" in jq):
+    if jq and (_has_modules(jq) or "\x00" in jq):
         return _refused(
             "jq filters cannot use import, include or modulemeta.",
-            "Write the filter without modules.",
+            "Write the filter without modules. In a filter with a '#' comment, these "
+            "words are refused even inside strings: remove the comment.",
         )
     gh = _github(root)
     if isinstance(gh, dict):
@@ -450,20 +495,20 @@ def api_get(
         if not ok:
             message, _, _ = cap_text(stdout.strip(), DEFAULT_MAX_BYTES)
             return JetsamError(error="jq_error", message=message, recoverable=True).to_dict()
-    try:
-        data: Any = json.loads(stdout)
-    except json.JSONDecodeError:
-        data = stdout  # jq can print plain text
+    data: Any = stdout  # jq's text as is: parsing it would change "1.10" or "true"
+    if not jq:
+        with contextlib.suppress(json.JSONDecodeError):
+            data = json.loads(stdout)
     total = len(stdout.encode())
     out: dict[str, Any] = {"repo_root": repo_root}
     if total <= max_bytes:
         out["data"] = data
-    elif isinstance(data, list):
-        out["data"], _ = cap_list(data, max_bytes)
-        out.update({"truncated": True, "total_bytes": total})
-    else:
-        text, _, _ = cap_text(stdout, max_bytes)
-        out.update({"text": text, "truncated": True, "total_bytes": total})
+        return out
+    if isinstance(data, list) and (kept := cap_list(data, max_bytes)[0]):
+        out["data"] = kept
+    else:  # one object, plain text, or a first entry that is over the cap
+        out["text"] = cap_text(stdout, max_bytes)[0]
+    out.update({"truncated": True, "total_bytes": total})
     return out
 
 

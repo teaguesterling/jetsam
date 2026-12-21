@@ -1,7 +1,8 @@
 """Read verbs for the CLI: show, runs, run-view, api-get.
 
 Same functions as the MCP tools (`jetsam.core.reads`). Default output is plain text, no envelope
-(`--json` before the verb gives the MCP tool's dict as compact JSON); `run-view` is JSON.
+(`--json` before the verb gives the MCP tool's dict as compact JSON); `run-view` is JSON,
+but with `--log-failed` it prints only the log.
 `jetsam show` replaces the old pass-through to `git show`; use
 `jetsam show REV --patch` for the diff text.
 """
@@ -101,6 +102,7 @@ def runs(
     """List GitHub Actions runs (replaces gh run list)."""
     r = reads.runs(os.getcwd(), branch, workflow, status, limit, max_bytes)
     text = "".join(
+        f"{x['text']}\n" if "text" in x else
         f"{x.get('databaseId')} {x.get('conclusion') or x.get('status')} {x.get('headBranch')} "
         f"{(x.get('headSha') or '')[:7]} {x.get('name')} {x.get('createdAt')}\n"
         for x in r.get("runs", [])
@@ -115,7 +117,9 @@ def runs(
 @click.pass_context
 def run_view(ctx: click.Context, run_id: int, log_failed: bool, max_bytes: int) -> None:
     """Show one Actions run: jobs, steps, optional failed log (replaces gh run view)."""
-    _emit(ctx, reads.run_view(os.getcwd(), run_id, log_failed, max_bytes))  # JSON only
+    r = reads.run_view(os.getcwd(), run_id, log_failed, max_bytes)
+    # The log alone, as `gh run view --log-failed` prints it; otherwise JSON.
+    _emit(ctx, r, r.get("log_failed"))
 
 
 @click.command("api-get")

@@ -8,7 +8,7 @@ from typing import Any
 
 from jetsam.core.planner import Plan, PlanStep
 from jetsam.core.state import build_state
-from jetsam.git.wrapper import run_git_sync
+from jetsam.git.wrapper import GitResult, run_git_sync
 
 
 @dataclass
@@ -169,12 +169,23 @@ def _execute_step(
     return result
 
 
+def _literal(files: list[str]) -> list[str]:
+    """Pathspecs that match each name as written, not as a pattern.
+
+    Per path, not `git --literal-pathspecs`: that flag reaches the commit hooks
+    as GIT_LITERAL_PATHSPECS, and their globs then match nothing.
+    """
+    if "" in files:  # a bare ":(literal)" matches everything
+        raise ValueError("empty file name in the plan; nothing was committed")
+    return [f":(literal){f}" for f in files]
+
+
 def _exec_stage(step: PlanStep, cwd: str | None) -> StepResult:
     files = step.params.get("files", [])
     if not files:
         return StepResult(step="stage", ok=True, details={"files": 0})
 
-    result = run_git_sync(["add", "--", *files], cwd=cwd)
+    result = run_git_sync(["add", "--", *_literal(files)], cwd=cwd)
     if result.ok:
         return StepResult(step="stage", ok=True, details={"files": len(files)})
     return StepResult(step="stage", ok=False, error=result.stderr.strip())
@@ -188,8 +199,11 @@ def _exec_commit(step: PlanStep, cwd: str | None) -> StepResult:
     # Fall back to a bare commit only when a plan carries no file list (older
     # plans / steps that don't set one).
     files = step.params.get("files")
+    if files == []:
+        # modify_plan(exclude=...) removed every file; a bare commit would take the index.
+        return StepResult(step="commit", ok=False, error="No files left to commit")
     if files:
-        result = run_git_sync(["commit", "-m", message, "--", *files], cwd=cwd)
+        result = run_git_sync(["commit", "-m", message, "--", *_literal(files)], cwd=cwd)
     else:
         result = run_git_sync(["commit", "-m", message], cwd=cwd)
     if result.ok:
@@ -197,7 +211,16 @@ def _exec_commit(step: PlanStep, cwd: str | None) -> StepResult:
         sha_result = run_git_sync(["rev-parse", "--short", "HEAD"], cwd=cwd)
         sha = sha_result.stdout.strip() if sha_result.ok else ""
         return StepResult(step="commit", ok=True, details={"sha": sha, "message": message})
-    return StepResult(step="commit", ok=False, error=result.stderr.strip())
+    return StepResult(step="commit", ok=False, error=_commit_failure(result, files, cwd))
+
+
+def _commit_failure(result: GitResult, files: list[str] | None, cwd: str | None) -> str:
+    """Say why a commit failed; git reports "nothing to commit" on stdout only."""
+    if files:
+        status = run_git_sync(["status", "--porcelain", "--", *_literal(files)], cwd=cwd)
+        if status.ok and not status.stdout.strip():
+            return f"nothing to commit for: {', '.join(files)}"
+    return result.stderr.strip() or result.stdout.strip()
 
 
 def _exec_push(step: PlanStep, cwd: str | None) -> StepResult:

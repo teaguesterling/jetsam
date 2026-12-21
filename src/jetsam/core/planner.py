@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -60,6 +61,10 @@ class Plan:
     warnings: list[str] = field(default_factory=list)
     params: dict[str, Any] = field(default_factory=dict)
     repo_root: str = ""  # repo the plan was built for; confirm validates/executes here
+    error: str | None = None  # the request cannot be met; never stored or serialized
+    # Stored for modify_plan, not serialized: staged renames (new -> old) and cwd.
+    renames: dict[str, str] = field(default_factory=dict)
+    prefix: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -105,16 +110,18 @@ def plan_save(
 
     # Determine which files to stage
     target_files = _resolve_files(state, include, exclude, files, noise_paths=config.noise_paths)
+    stage_files, commit_files, error = _scope_commit(state, target_files, include, exclude, files)
     warnings: list[str] = []
 
-    if not target_files and not state.staged:
-        warnings.append("No files to stage or commit")
+    if error or not commit_files:
+        warnings.append(error or "No files to stage or commit")
         return Plan(
             plan_id=plan_id,
             verb="save",
             steps=[],
             repo_root=state.repo_root, state_hash=state.compute_hash(),
             warnings=warnings,
+            error=error,
             params={"message": message, "include": include, "exclude": exclude, "files": files},
         )
 
@@ -124,19 +131,18 @@ def plan_save(
 
     steps: list[PlanStep] = []
 
-    if target_files:
-        steps.append(PlanStep(action="stage", params={"files": target_files}))
+    if stage_files:
+        steps.append(PlanStep(action="stage", params={"files": stage_files}))
 
-    all_staged = list(set(state.staged + target_files))
     steps.append(
         PlanStep(
             action="commit",
             params={
                 "message": message,
-                "file_count": len(all_staged),
+                "file_count": len(commit_files),
                 # Explicit pathspec so the commit is scoped to the plan's files
                 # (issue #19); see _exec_commit.
-                "files": all_staged,
+                "files": commit_files,
             },
         )
     )
@@ -154,7 +160,7 @@ def plan_save(
             )
         )
 
-    scope = target_files or state.staged
+    scope = target_files or commit_files
 
     return Plan(
         plan_id=plan_id,
@@ -164,6 +170,7 @@ def plan_save(
         scope=scope,
         warnings=warnings,
         params={"message": message, "include": include, "exclude": exclude, "files": files},
+        renames=state.renames, prefix=state.prefix,
     )
 
 
@@ -359,24 +366,31 @@ def plan_ship(
 
     # Stage files
     target_files = _resolve_files(state, include, exclude, files, noise_paths=config.noise_paths)
-    if target_files:
-        steps.append(PlanStep(action="stage", params={"files": target_files}))
+    stage_files, commit_files, error = _scope_commit(state, target_files, include, exclude, files)
+    if error:
+        return Plan(
+            plan_id=plan_id, verb="ship", steps=[],
+            repo_root=state.repo_root, state_hash=state.compute_hash(),
+            warnings=[*warnings, error], error=error,
+            params={"message": message, "include": include, "exclude": exclude, "files": files},
+        )
+    if stage_files:
+        steps.append(PlanStep(action="stage", params={"files": stage_files}))
 
     # Commit — only if there's something to commit
-    has_something_to_commit = bool(target_files or state.staged)
+    has_something_to_commit = bool(commit_files)
     if has_something_to_commit:
-        all_staged = list(set(state.staged + target_files))
         if not message:
-            message = _generate_message_heuristic(all_staged)
+            message = _generate_message_heuristic(commit_files)
         steps.append(
             PlanStep(
                 action="commit",
                 params={
                     "message": message,
-                    "file_count": len(all_staged),
+                    "file_count": len(commit_files),
                     # Explicit pathspec so the commit is scoped to the plan's
                     # files (issue #19); see _exec_commit.
-                    "files": all_staged,
+                    "files": commit_files,
                 },
             )
         )
@@ -455,7 +469,7 @@ def plan_ship(
             f"Branch is {state.behind} commits behind {state.upstream or state.default_branch}"
         )
 
-    scope = target_files or state.staged
+    scope = target_files or commit_files
     return Plan(
         plan_id=plan_id,
         verb="ship",
@@ -473,6 +487,7 @@ def plan_ship(
             "merge": merge,
             "draft": draft,
         },
+        renames=state.renames, prefix=state.prefix,
     )
 
 
@@ -1051,6 +1066,147 @@ def _resolve_files(
         candidates = [f for f in candidates if not _is_noise(f, noise_paths)]
 
     return candidates
+
+
+_PATHSPEC_VARIABLES = (
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+)
+
+
+def _locate(root: str, prefix: str, path: str) -> tuple[str, bool]:
+    """`path` relative to the repository root, and whether it passes through a link.
+
+    Symlinks that lead to the work tree are resolved, so a repository reached
+    through a linked path works. A symlink inside the work tree is not: the
+    name stays as written and the flag is True. The last component is never
+    followed, so a symlink file is still the link.
+    """
+    root = os.path.realpath(root)
+    *parents, name = os.path.join(root, prefix, path).split("/")
+    current, linked = "/", False
+    for part in parents:
+        step = os.path.join(current, part)
+        inside = current == root or current.startswith(root + os.sep)
+        linked = linked or (inside and os.path.islink(step))
+        current = step if linked else os.path.realpath(step)
+    return os.path.relpath(os.path.join(current, name), root), linked
+
+
+def root_relative(root: str, prefix: str, path: str) -> str:
+    """`path` (absolute, or relative to `prefix`) relative to the repository root."""
+    return _locate(root, prefix, path)[0]
+
+
+def _scope_commit(
+    state: RepoState,
+    target_files: list[str],
+    include: str | None,
+    exclude: str | None,
+    files: list[str] | None,
+) -> tuple[list[str], list[str], str | None]:
+    """Return (paths to stage, commit pathspec, error).
+
+    When files are named (`files`, or an `include` pattern) the commit holds
+    those and nothing else; other staged changes stay staged. Otherwise it
+    holds everything staged plus `target_files`. A staged rename is always
+    taken whole. All paths are relative to cwd, as git status reports them.
+
+    A request with names that jetsam cannot be sure of is an error: it commits
+    nothing rather than guess.
+    """
+    if files and not all(f.strip() for f in files):
+        return [], [], "An empty or blank file name was given; nothing was committed"
+    variables = [v for v in _PATHSPEC_VARIABLES if v in os.environ]
+    if variables and (files or (files is None and include)):
+        return [], [], (
+            f"{', '.join(variables)} is set and changes what a file name matches; "
+            "unset it to commit named files; nothing was committed"
+        )
+
+    base = os.path.join(state.repo_root, state.prefix)
+
+    def from_root(path: str) -> str:
+        return root_relative(state.repo_root, state.prefix, path)
+
+    def covers(named_path: str, path: str) -> bool:
+        parent, child = from_root(named_path), from_root(path)
+        return parent == "." or child == parent or child.startswith(parent + "/")
+
+    def exists(path: str) -> bool:
+        return os.path.lexists(os.path.join(base, path))
+
+    def matches(pattern: str | None, *paths: str) -> bool:
+        return pattern is not None and any(fnmatch.fnmatch(p, pattern) for p in paths)
+
+    renames = list(state.renames.items())  # (new, old)
+    halved: list[str] = []
+    if files:
+        named = True
+        commit = list(target_files)
+        renames = [
+            pair for pair in renames if any(covers(f, p) for f in commit for p in pair)
+        ]
+        halved = [
+            f"{old} -> {new}" for new, old in renames
+            if matches(exclude, new) != matches(exclude, old)
+        ]
+    elif files is None and include:
+        named = True
+        commit = target_files + [
+            f for f in state.staged if matches(include, f) and not matches(exclude, f)
+        ]
+        # Excluding either name of a rename leaves the whole rename staged.
+        excluded = {p for pair in renames if matches(exclude, *pair) for p in pair}
+        commit = [f for f in commit if f not in excluded]
+        target_files = [f for f in target_files if f not in excluded]
+        renames = [
+            pair for pair in renames if matches(include, *pair) and not matches(exclude, *pair)
+        ]
+    else:
+        named = False
+        commit = state.staged + target_files
+
+    typed = {from_root(f) for f in commit}
+    # `git add` rejects a path that a rename removed from both index and tree.
+    stage = [
+        f for f in target_files
+        if exists(f)
+        or not any(covers(f, old) for _, old in renames)
+        or any(covers(f, p) for p in state.unstaged)
+    ]
+
+    recreated: list[str] = []
+    for new, old in renames:
+        commit.extend(p for p in (new, old) if from_root(p) not in typed)
+        if exists(old) and not any(covers(f, old) for f in target_files):
+            recreated.append(f"{old} (renamed to {new})")
+
+    commit = list(dict.fromkeys(commit))
+    linked = [
+        p for p in dict.fromkeys([*commit, *target_files])
+        if named and _locate(state.repo_root, state.prefix, p)[1]
+    ]
+    error = None
+    if linked:
+        error = (
+            "These paths pass through a symlink inside the work tree, so the files "
+            f"they mean are not certain: {', '.join(linked)}; nothing was committed"
+        )
+    elif halved:
+        error = (
+            f"Excluding {exclude!r} would commit only half of the rename "
+            f"{', '.join(halved)}; exclude both names or neither"
+        )
+    elif recreated:
+        error = (
+            "Committing the rename would also commit an unnamed new file at: "
+            + ", ".join(recreated)
+        )
+    elif named and not commit:
+        what = f"include pattern {include!r}" if not files else f"files after exclude {exclude!r}"
+        error = f"No changed files match {what}; nothing was committed"
+    return stage, commit, error
 
 
 def _generate_message_heuristic(files: list[str]) -> str:

@@ -58,6 +58,10 @@ def sync(
             click.echo("  Aborted.")
             return
 
+    if auto_execute or json_mode:  # the prompt path has already shown them
+        for w in plan.warnings:
+            click.echo(f"  \u26a0 {w}", err=json_mode)
+
     result = execute_plan(plan)
 
     if json_mode:

@@ -133,6 +133,16 @@ Plans can be adjusted before confirmation:
 
 The response includes a `diff` showing what changed.
 
+`modify_plan` returns `commit_refused`, and leaves the plan as it was, when the
+`exclude` would commit only one side of a rename, or when a directory in the
+plan still holds an excluded file.
+
+### Named files
+
+Each entry in `files` is a literal path: a file or a directory. A glob in
+`files` does not expand. To select by pattern, use `include`.
+A name through a symlink inside the work tree is refused, and so is a blank name.
+
 ### Error handling
 
 All errors are returned as structured objects:

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from jetsam.core.planner import Plan, PlanStep
+from jetsam.core.planner import Plan, PlanStep, root_relative
 
 PLAN_TTL_SECONDS = 300  # 5 minutes
 
@@ -70,6 +70,8 @@ class PlanStore:
             "warnings": plan.warnings,
             "params": plan.params,
             "repo_root": plan.repo_root,
+            "renames": plan.renames,
+            "prefix": plan.prefix,
             "created_at": time.time(),
         }
         path = self.plans_dir / f"{plan.plan_id}.json"
@@ -109,6 +111,8 @@ class PlanStore:
             warnings=data.get("warnings", []),
             params=data.get("params", {}),
             repo_root=data.get("repo_root", ""),
+            renames=data.get("renames", {}),
+            prefix=data.get("prefix", ""),
         )
 
     def delete(self, plan_id: str) -> None:
@@ -134,6 +138,48 @@ class PlanStore:
         return removed
 
 
+def _full(plan: Plan, path: str) -> str:
+    relative = root_relative(plan.repo_root, plan.prefix, path)
+    return os.path.normpath(os.path.join(plan.repo_root, relative))
+
+
+def _still_covered(plan: Plan, exclude: str) -> str | None:
+    """A commit entry `exclude` drops that a kept directory entry still holds."""
+    import fnmatch
+
+    for step in plan.steps:
+        if step.action != "commit":
+            continue
+        files = step.params.get("files", [])
+        kept = [_full(plan, f) for f in files if not fnmatch.fnmatch(f, exclude)]
+        for f in files:
+            if fnmatch.fnmatch(f, exclude) and any(
+                _full(plan, f).startswith(k + os.sep) for k in kept
+            ):
+                return str(f)
+    return None
+
+
+def _halved_rename(plan: Plan, exclude: str) -> tuple[str, str] | None:
+    """The (new, old) rename of which only one side would stay in the commit."""
+    import fnmatch
+
+    kept = [
+        _full(plan, f)
+        for step in plan.steps if step.action == "commit"
+        for f in step.params.get("files", []) if not fnmatch.fnmatch(f, exclude)
+    ]
+
+    def covered(path: str) -> bool:  # a commit entry may be a directory
+        full = _full(plan, path)
+        return any(full == k or full.startswith(k + os.sep) for k in kept)
+
+    for new, old in plan.renames.items():
+        if covered(new) != covered(old):
+            return new, old
+    return None
+
+
 def update_plan(
     plan: Plan,
     message: str | None = None,
@@ -144,11 +190,26 @@ def update_plan(
 ) -> dict[str, Any]:
     """Update a plan's parameters and regenerate steps.
 
-    Returns a diff of what changed.
+    Returns a diff of what changed, or {"error": ...} with the plan untouched.
     """
     import fnmatch
 
     diff: dict[str, Any] = {}
+
+    if exclude is not None:
+        halved = _halved_rename(plan, exclude)
+        if halved:
+            new, old = halved
+            return {"error": (
+                f"Excluding {exclude!r} would commit only half of the rename "
+                f"{old} -> {new}; exclude both names or neither"
+            )}
+        covered = _still_covered(plan, exclude)
+        if covered:
+            return {"error": (
+                f"Excluding {exclude!r} would not remove {covered}: a directory in the "
+                "plan still holds it; name the files instead of the directory"
+            )}
 
     if message is not None:
         old_msg = plan.params.get("message")

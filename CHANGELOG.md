@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased
+## v2.1.0
+
+### Added — read verbs: `show`, `runs`, `run-view`, `api-get`, and a fuller `log` (#39)
+
+Reads that needed the `git` or `gh` passthrough now have verbs. They need no
+plan and no `confirm()`.
+
+- `show` prints one commit (metadata, stat, `--patch`) or a file at a revision
+  (`REV:path`).
+- `runs` lists GitHub Actions runs. `run-view` shows one run, with `--log-failed`
+  for only the failed log.
+- `api-get` does a GET on a relative GitHub API path, with an optional `jq`
+  filter. It never writes.
+- `log` takes paths, ranges, author, grep, since, stat and body.
+- Output is capped at 20,000 bytes by default. `--max-bytes` (CLI) or
+  `max_bytes` (MCP) raises the cap.
+- A ref or path that begins with `-` is refused, so it cannot become a git
+  option.
 
 ### Fixed — `save` and `ship` commit exactly the named files, and fail loudly
 

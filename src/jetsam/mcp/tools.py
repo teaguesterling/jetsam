@@ -277,7 +277,7 @@ def register_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def save(
         message: str | None = None,
-        include: str | None = None,
+        include: str | list[str] | None = None,
         exclude: str | None = None,
         files: list[str] | None = None,
         cwd: str | None = None,
@@ -286,7 +286,8 @@ def register_tools(mcp: FastMCP) -> None:
 
         Args:
             message: Commit message. Auto-generated if omitted.
-            include: Glob pattern to filter files to stage.
+            include: Glob pattern, or list of patterns, to filter files to stage.
+                Each pattern must match a changed file.
             exclude: Glob pattern to filter files out.
             files: Explicit file paths to stage. Pass [] to stage nothing
                 (e.g. ship(files=[]) = push + PR only on an already-committed
@@ -358,7 +359,7 @@ def register_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     def ship(
         message: str | None = None,
-        include: str | None = None,
+        include: str | list[str] | None = None,
         exclude: str | None = None,
         files: list[str] | None = None,
         to: str | None = None,
@@ -373,7 +374,8 @@ def register_tools(mcp: FastMCP) -> None:
 
         Args:
             message: Commit message and PR title.
-            include: Glob pattern to filter files to stage.
+            include: Glob pattern, or list of patterns, to filter files to stage.
+                Each pattern must match a changed file.
             exclude: Glob pattern to filter files out.
             files: Explicit file paths to stage. Pass [] to stage nothing
                 (e.g. ship(files=[]) = push + PR only on an already-committed

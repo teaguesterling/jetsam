@@ -13,7 +13,9 @@ from jetsam.core.state import build_state
 @click.command()
 @click.argument("files", nargs=-1)
 @click.option("-m", "--message", default=None, help="Commit message")
-@click.option("--include", default=None, help="Glob pattern for files to include")
+@click.option(
+    "--include", multiple=True, help="Glob pattern for files to include (repeatable)"
+)
 @click.option("--exclude", default=None, help="Glob pattern for files to exclude")
 @click.option("--dry-run", is_flag=True, help="Show plan without executing")
 @click.option("--execute", "auto_execute", is_flag=True, help="Execute without prompting")
@@ -22,7 +24,7 @@ def save(
     ctx: click.Context,
     files: tuple[str, ...],
     message: str | None,
-    include: str | None,
+    include: tuple[str, ...],
     exclude: str | None,
     dry_run: bool,
     auto_execute: bool,
@@ -40,7 +42,7 @@ def save(
         state,
         plan_id=plan_id,
         message=message,
-        include=include,
+        include=list(include) or None,
         exclude=exclude,
         files=list(files) if files else None,
         config=config,

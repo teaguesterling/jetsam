@@ -12,7 +12,9 @@ from jetsam.core.state import build_state
 
 @click.command()
 @click.option("-m", "--message", default=None, help="Commit message and PR title")
-@click.option("--include", default=None, help="Glob pattern for files to include")
+@click.option(
+    "--include", multiple=True, help="Glob pattern for files to include (repeatable)"
+)
 @click.option("--exclude", default=None, help="Glob pattern for files to exclude")
 @click.option("--to", "target", default=None, help="Target branch for PR (default: main/master)")
 @click.option("--no-pr", is_flag=True, help="Skip PR creation")
@@ -26,7 +28,7 @@ from jetsam.core.state import build_state
 def ship(
     ctx: click.Context,
     message: str | None,
-    include: str | None,
+    include: tuple[str, ...],
     exclude: str | None,
     target: str | None,
     no_pr: bool,
@@ -49,7 +51,7 @@ def ship(
         state,
         plan_id=plan_id,
         message=message,
-        include=include,
+        include=list(include) or None,
         exclude=exclude,
         to=target,
         open_pr=False if no_pr else None,

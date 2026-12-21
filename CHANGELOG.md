@@ -16,6 +16,11 @@
 - A named file is a literal path. A quoted glob given as a file name
   (`jetsam save 'src/*.py'`) no longer expands: use `--include 'src/*.py'`.
 - `modify_plan` refuses an `exclude` that a directory in the plan still covers.
+- `save` and `ship` refuse, and commit nothing, when the request is not certain:
+  an empty or blank file name; `files` or `include` that pass through a symlink
+  inside the work tree, or touch a rename whose old directory is now a symlink;
+  `files` or `include` while `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`,
+  `GIT_NOGLOB_PATHSPECS` or `GIT_ICASE_PATHSPECS` is set.
 
 ### Added — `tidy` and `finish` refuse to delete a lender submodule store
 

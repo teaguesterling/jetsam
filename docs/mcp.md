@@ -141,6 +141,7 @@ plan still holds an excluded file.
 
 Each entry in `files` is a literal path: a file or a directory. A glob in
 `files` does not expand. To select by pattern, use `include`.
+A name through a symlink inside the work tree is refused, and so is a blank name.
 
 ### Error handling
 

@@ -79,6 +79,7 @@ All workflow verbs (`save`, `sync`, `ship`, `switch`, `start`, `finish`, `tidy`,
 
 Each name in `FILES...` is a literal path: a file or a directory. A quoted glob
 does not expand. To select by pattern, use `--include GLOB`.
+A name through a symlink inside the work tree is refused, and so is a blank name.
 
 **sync** `[--strategy rebase|merge]`
 

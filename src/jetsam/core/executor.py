@@ -175,6 +175,8 @@ def _literal(files: list[str]) -> list[str]:
     Per path, not `git --literal-pathspecs`: that flag reaches the commit hooks
     as GIT_LITERAL_PATHSPECS, and their globs then match nothing.
     """
+    if "" in files:  # a bare ":(literal)" matches everything
+        raise ValueError("empty file name in the plan; nothing was committed")
     return [f":(literal){f}" for f in files]
 
 

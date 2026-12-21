@@ -1068,14 +1068,34 @@ def _resolve_files(
     return candidates
 
 
-def root_relative(root: str, prefix: str, path: str) -> str:
-    """`path` (absolute, or relative to `prefix`) relative to the repository root.
+_PATHSPEC_VARIABLES = (
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+)
 
-    Symlinked parent directories are resolved, as git does. The last component
-    is kept as given, so a symlink file is still the link.
+
+def _locate(root: str, prefix: str, path: str) -> tuple[str, bool]:
+    """`path` relative to the repository root, and whether it passes through a link.
+
+    Symlinks that lead to the work tree are resolved, so a repository reached
+    through a linked path works. A symlink inside the work tree is not: the
+    name stays as written and the flag is True. The last component is never
+    followed, so a symlink file is still the link.
     """
-    parent, name = os.path.split(os.path.join(root, prefix, path).rstrip("/"))
-    return os.path.relpath(os.path.join(os.path.realpath(parent), name), os.path.realpath(root))
+    root = os.path.realpath(root)
+    *parents, name = os.path.join(root, prefix, path).split("/")
+    current, linked = "/", False
+    for part in parents:
+        step = os.path.join(current, part)
+        inside = current == root or current.startswith(root + os.sep)
+        linked = linked or (inside and os.path.islink(step))
+        current = step if linked else os.path.realpath(step)
+    return os.path.relpath(os.path.join(current, name), root), linked
+
+
+def root_relative(root: str, prefix: str, path: str) -> str:
+    """`path` (absolute, or relative to `prefix`) relative to the repository root."""
+    return _locate(root, prefix, path)[0]
 
 
 def _scope_commit(
@@ -1091,7 +1111,19 @@ def _scope_commit(
     those and nothing else; other staged changes stay staged. Otherwise it
     holds everything staged plus `target_files`. A staged rename is always
     taken whole. All paths are relative to cwd, as git status reports them.
+
+    A request with names that jetsam cannot be sure of is an error: it commits
+    nothing rather than guess.
     """
+    if files and not all(f.strip() for f in files):
+        return [], [], "An empty or blank file name was given; nothing was committed"
+    variables = [v for v in _PATHSPEC_VARIABLES if v in os.environ]
+    if variables and (files or (files is None and include)):
+        return [], [], (
+            f"{', '.join(variables)} is set and changes what a file name matches; "
+            "unset it to commit named files; nothing was committed"
+        )
+
     base = os.path.join(state.repo_root, state.prefix)
 
     def from_root(path: str) -> str:
@@ -1151,8 +1183,17 @@ def _scope_commit(
             recreated.append(f"{old} (renamed to {new})")
 
     commit = list(dict.fromkeys(commit))
+    linked = [
+        p for p in dict.fromkeys([*commit, *target_files])
+        if named and _locate(state.repo_root, state.prefix, p)[1]
+    ]
     error = None
-    if halved:
+    if linked:
+        error = (
+            "These paths pass through a symlink inside the work tree, so the files "
+            f"they mean are not certain: {', '.join(linked)}; nothing was committed"
+        )
+    elif halved:
         error = (
             f"Excluding {exclude!r} would commit only half of the rename "
             f"{', '.join(halved)}; exclude both names or neither"

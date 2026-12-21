@@ -73,7 +73,10 @@ class JetsamGroup(click.Group):
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.pass_context
 def cli(ctx: click.Context, json_output: bool) -> None:
-    """jetsam — Git workflow accelerator for humans and agents."""
+    """jetsam — Git workflow accelerator for humans and agents.
+
+    Read verbs, no plan needed: log, show, runs, run-view, api-get, diff.
+    """
     ctx.ensure_object(dict)
     ctx.obj["json"] = json_output
 
@@ -89,6 +92,7 @@ from jetsam.cli.verbs.issues import issues  # noqa: E402
 from jetsam.cli.verbs.log import log  # noqa: E402
 from jetsam.cli.verbs.pr import pr  # noqa: E402
 from jetsam.cli.verbs.prs import prs  # noqa: E402
+from jetsam.cli.verbs.reads import api_get, run_view, runs, show  # noqa: E402
 from jetsam.cli.verbs.release import release  # noqa: E402
 from jetsam.cli.verbs.save import save  # noqa: E402
 from jetsam.cli.verbs.ship import ship  # noqa: E402
@@ -109,6 +113,10 @@ cli.add_command(switch)
 cli.add_command(init)
 cli.add_command(log)
 cli.add_command(diff)
+cli.add_command(show)
+cli.add_command(runs)
+cli.add_command(run_view)
+cli.add_command(api_get)
 cli.add_command(start)
 cli.add_command(finish)
 cli.add_command(tidy)

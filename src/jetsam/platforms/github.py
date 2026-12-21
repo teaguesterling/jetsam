@@ -26,8 +26,13 @@ class GitHubPlatform(Platform):
     def __init__(self, cwd: str | None = None) -> None:
         self.cwd = cwd
 
-    def _run_gh(self, args: list[str]) -> tuple[bool, str, str]:
-        """Run a gh command. Returns (ok, stdout, stderr)."""
+    def _run_gh(
+        self, args: list[str], timeout: float | None = None
+    ) -> tuple[bool, str, str]:
+        """Run a gh command. Returns (ok, stdout, stderr).
+
+        `timeout` is set by the read verbs only; other callers wait as before.
+        """
         cmd = ["gh", *args]
         try:
             proc = subprocess.run(
@@ -35,14 +40,17 @@ class GitHubPlatform(Platform):
                 capture_output=True,
                 text=True,
                 cwd=self.cwd,
+                timeout=timeout,
             )
             return proc.returncode == 0, proc.stdout, proc.stderr
         except FileNotFoundError:
             return False, "", "gh: command not found. Install with: https://cli.github.com/"
+        except subprocess.TimeoutExpired:
+            return False, "", f"gh timed out after {timeout}s"
 
-    def _run_gh_json(self, args: list[str]) -> tuple[bool, Any]:
+    def _run_gh_json(self, args: list[str], timeout: float | None = None) -> tuple[bool, Any]:
         """Run a gh command and parse JSON output."""
-        ok, stdout, stderr = self._run_gh(args)
+        ok, stdout, stderr = self._run_gh(args, timeout=timeout)
         if not ok:
             return False, stderr
         try:

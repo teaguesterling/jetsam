@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed — publishing starts from a published release, not a tag
+
+`publish.yml` now runs on a published GitHub release for a `v*` tag. A pushed tag
+alone publishes nothing. `jetsam release` creates the release, so it still
+publishes. Lint and test still gate the build. Only the last job, `publish`, has
+`id-token: write`, and it runs no repository code. It needs a GitHub environment
+named `pypi`. All actions are pinned to a commit SHA.
+
 ## v2.1.0
 
 ### Added — read verbs: `show`, `runs`, `run-view`, `api-get`, and a fuller `log` (#39)
